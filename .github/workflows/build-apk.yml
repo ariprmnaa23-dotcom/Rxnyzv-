@@ -67,10 +67,15 @@ jobs:
             cp "$LOGO" "src/RXNYZ_Save_Editor_V1/app/src/main/res/drawable/logo.$EXT"
             sed -i 's|<application|<application android:icon="@drawable/logo" android:roundIcon="@drawable/logo"|' src/RXNYZ_Save_Editor_V1/app/src/main/AndroidManifest.xml
             echo "Logo dan icon app dipakai: $LOGO"
-            grep -n "android:icon" src/RXNYZ_Save_Editor_V1/app/src/main/AndroidManifest.xml
           else
             echo "TIDAK ADA file logo.* di root repo"
           fi
+
+      - name: Add internet permission
+        run: |
+          M=src/RXNYZ_Save_Editor_V1/app/src/main/AndroidManifest.xml
+          grep -q "android.permission.INTERNET" "$M" || sed -i 's|<application|<uses-permission android:name="android.permission.INTERNET"/>\n    <application|' "$M"
+          grep -n "INTERNET" "$M"
 
       - uses: actions/setup-java@v5
         with:
