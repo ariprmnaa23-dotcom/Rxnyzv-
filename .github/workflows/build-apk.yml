@@ -53,6 +53,13 @@ jobs:
             cp MainActivity.kt src/RXNYZ_Save_Editor_V1/app/src/main/java/com/rxnyz/saveeditor/MainActivity.kt
           fi
 
+      - name: Use custom logo
+        run: |
+          if [ -f logo.png ]; then
+            mkdir -p src/RXNYZ_Save_Editor_V1/app/src/main/res/drawable
+            cp logo.png src/RXNYZ_Save_Editor_V1/app/src/main/res/drawable/logo.png
+          fi
+
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
