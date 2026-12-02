@@ -1,0 +1,26 @@
+{
+  "min_version": "1.3",
+  "update_url": "https://github.com/ariprmnaa23-dotcom/Rxnyzv-/releases",
+  "update_message": {
+    "id": "Versi baru RXNYZ Save Editor sudah tersedia. Silakan download dan install.",
+    "en": "A new version of RXNYZ Save Editor is available. Please download and install it."
+  },
+  "banner": {
+    "id": "",
+    "en": ""
+  },
+  "title": "RXNYZ SAVE EDITOR",
+  "subtitle": {
+    "id": "Editor save untuk eFootball Liga Utama 73",
+    "en": "Save editor for eFootball Liga Utama 73"
+  },
+  "theme": {
+    "bg": "#0A0E16",
+    "card": "#121926",
+    "accent": "#FFC94A",
+    "ok": "#3DDC97",
+    "text": "#F1F4FA"
+  },
+  "logo_url": "",
+  "show_coach": true
+}
