@@ -1,6 +1,10 @@
 package com.rxnyz.saveeditor
 
+import android.content.Intent
 import android.content.res.ColorStateList
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
@@ -17,32 +21,122 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.Locale
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
+import kotlin.math.max
 
-// ---------- Palette ----------
-private val C_BG = 0xFF0A0E16.toInt()
-private val C_CARD = 0xFF121926.toInt()
-private val C_STROKE = 0xFF1F2A3F.toInt()
-private val C_FIELD = 0xFF0C111B.toInt()
-private val C_FIELD_STROKE = 0xFF26324A.toInt()
-private val C_TEXT = 0xFFF1F4FA.toInt()
-private val C_MUTED = 0xFF8D99B0.toInt()
-private val C_MUTED_DIM = 0xFF55617A.toInt()
-private val C_ACCENT = 0xFFFFC94A.toInt()
-private val C_ACCENT_DIM = 0xFF3A3017.toInt()
-private val C_ON_ACCENT = 0xFF1A1405.toInt()
-private val C_OK = 0xFF3DDC97.toInt()
-private val C_OK_DIM = 0xFF123226.toInt()
-private val C_ON_OK = 0xFF06210F.toInt()
+private const val APP_VERSION = "1.3"
+
+// Remote config: edit config.json in the GitHub repo and every installed app picks it up.
+private const val CONFIG_URL = "https://raw.githubusercontent.com/ariprmnaa23-dotcom/Rxnyzv-/main/config.json"
+
+// ---------- Palette (defaults; the remote "theme" block can override these) ----------
+private val D_BG = 0xFF0A0E16.toInt()
+private val D_CARD = 0xFF121926.toInt()
+private val D_STROKE = 0xFF1F2A3F.toInt()
+private val D_FIELD = 0xFF0C111B.toInt()
+private val D_FIELD_STROKE = 0xFF26324A.toInt()
+private val D_TEXT = 0xFFF1F4FA.toInt()
+private val D_MUTED = 0xFF8D99B0.toInt()
+private val D_MUTED_DIM = 0xFF55617A.toInt()
+private val D_ACCENT = 0xFFFFC94A.toInt()
+private val D_ACCENT_DIM = 0xFF3A3017.toInt()
+private val D_ON_ACCENT = 0xFF1A1405.toInt()
+private val D_OK = 0xFF3DDC97.toInt()
+private val D_OK_DIM = 0xFF123226.toInt()
+private val D_ON_OK = 0xFF06210F.toInt()
+private val D_WARN_DIM = 0xFF2A2312.toInt()
+private val D_HEAD1 = 0xFF24345F.toInt()
+private val D_HEAD2 = 0xFF111827.toInt()
+private val WHITE = 0xFFFFFFFF.toInt()
+private val BLACK = 0xFF000000.toInt()
+
+private var C_BG = D_BG
+private var C_CARD = D_CARD
+private var C_STROKE = D_STROKE
+private var C_FIELD = D_FIELD
+private var C_FIELD_STROKE = D_FIELD_STROKE
+private var C_TEXT = D_TEXT
+private var C_MUTED = D_MUTED
+private var C_MUTED_DIM = D_MUTED_DIM
+private var C_ACCENT = D_ACCENT
+private var C_ACCENT_DIM = D_ACCENT_DIM
+private var C_ON_ACCENT = D_ON_ACCENT
+private var C_OK = D_OK
+private var C_OK_DIM = D_OK_DIM
+private var C_ON_OK = D_ON_OK
+private var C_WARN_DIM = D_WARN_DIM
+private var C_HEAD1 = D_HEAD1
+private var C_HEAD2 = D_HEAD2
+
 private val C_ERR = 0xFFFF7A7A.toInt()
 private val C_ERR_DIM = 0xFF3A1A1F.toInt()
-private val C_WARN_DIM = 0xFF2A2312.toInt()
 private val C_BLUE = 0xFF6EA8FF.toInt()
 private val C_PURPLE = 0xFFB794F6.toInt()
 
-private const val APP_VERSION = "1.2"
+// Mix of two colors: a * t + b * (1 - t)
+private fun mix(a: Int, b: Int, t: Float): Int {
+    fun ch(x: Int, y: Int) = (x * t + y * (1f - t)).toInt().coerceIn(0, 255)
+    return (0xFF shl 24) or
+        (ch(Color.red(a), Color.red(b)) shl 16) or
+        (ch(Color.green(a), Color.green(b)) shl 8) or
+        ch(Color.blue(a), Color.blue(b))
+}
+
+private fun lum(c: Int): Float =
+    (0.299f * Color.red(c) + 0.587f * Color.green(c) + 0.114f * Color.blue(c)) / 255f
+
+private fun parseColor(s: String?): Int? = try {
+    if (s.isNullOrBlank()) null else (Color.parseColor(s.trim()) or BLACK)
+} catch (e: Exception) {
+    null
+}
+
+private fun applyTheme(theme: JSONObject?) {
+    C_BG = D_BG; C_CARD = D_CARD; C_STROKE = D_STROKE; C_FIELD = D_FIELD
+    C_FIELD_STROKE = D_FIELD_STROKE; C_TEXT = D_TEXT; C_MUTED = D_MUTED; C_MUTED_DIM = D_MUTED_DIM
+    C_ACCENT = D_ACCENT; C_ACCENT_DIM = D_ACCENT_DIM; C_ON_ACCENT = D_ON_ACCENT
+    C_OK = D_OK; C_OK_DIM = D_OK_DIM; C_ON_OK = D_ON_OK; C_WARN_DIM = D_WARN_DIM
+    C_HEAD1 = D_HEAD1; C_HEAD2 = D_HEAD2
+    if (theme == null) return
+
+    val bg = parseColor(theme.optString("bg"))
+    val card = parseColor(theme.optString("card"))
+    val accent = parseColor(theme.optString("accent"))
+    val ok = parseColor(theme.optString("ok"))
+    val text = parseColor(theme.optString("text"))
+
+    if (bg != null) C_BG = bg
+    if (card != null) C_CARD = card
+    if (accent != null) C_ACCENT = accent
+    if (ok != null) C_OK = ok
+    if (text != null) C_TEXT = text
+
+    if (bg != null || card != null) {
+        C_FIELD = mix(C_BG, C_CARD, 0.5f)
+        C_STROKE = mix(WHITE, C_CARD, 0.08f)
+        C_FIELD_STROKE = mix(WHITE, C_CARD, 0.14f)
+    }
+    if (bg != null || text != null) {
+        C_MUTED = mix(C_TEXT, C_BG, 0.55f)
+        C_MUTED_DIM = mix(C_TEXT, C_BG, 0.3f)
+    }
+    if (accent != null || bg != null) {
+        C_ACCENT_DIM = mix(C_ACCENT, C_BG, 0.18f)
+        C_WARN_DIM = mix(C_ACCENT, C_BG, 0.10f)
+    }
+    if (accent != null) C_ON_ACCENT = if (lum(C_ACCENT) > 0.55f) D_ON_ACCENT else WHITE
+    if (ok != null || bg != null) C_OK_DIM = mix(C_OK, C_BG, 0.15f)
+    if (ok != null) C_ON_OK = if (lum(C_OK) > 0.55f) D_ON_OK else WHITE
+    if (accent != null || bg != null || card != null) {
+        C_HEAD1 = mix(C_ACCENT, C_BG, 0.22f)
+        C_HEAD2 = mix(C_BG, C_CARD, 0.5f)
+    }
+}
 
 // Largest integer a double (and JSON in JS) represents exactly.
 private const val MAX_WALLET = 9007199254740991.0
@@ -60,7 +154,7 @@ class MainActivity : ComponentActivity() {
     private var compId = ""
     private var teamName = "Unknown club"
 
-    // UI / app state (kept so the screen can be rebuilt when the language changes)
+    // UI / app state (kept so the screen can be rebuilt when language or remote config changes)
     private var lang = "id"
     private var hasSave = false
     private var hasCoach = false
@@ -71,11 +165,15 @@ class MainActivity : ComponentActivity() {
     private var statusKey = "idle"
     private var statusArg = ""
 
+    // Remote config
+    private var cfg: JSONObject? = null
+    private var updateDialogShown = false
+
     private val fields = linkedMapOf<String, EditText>()
     private lateinit var status: TextView
     private lateinit var clubHeader: TextView
     private lateinit var clubMeta: TextView
-    private lateinit var coachHint: TextView
+    private var coachHint: TextView? = null
     private lateinit var container: LinearLayout
     private lateinit var currentCard: LinearLayout
 
@@ -88,11 +186,21 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val saved = getSharedPreferences("rxnyz", android.content.Context.MODE_PRIVATE).getString("lang", null)
+        val prefs = prefs()
+        val saved = prefs.getString("lang", null)
         val sys = Locale.getDefault().language
         lang = saved ?: if (sys == "in" || sys == "id") "id" else "en"
+
+        // Use the last config we saw (works offline), then refresh from the server.
+        val cached = prefs.getString("cfg", null)
+        if (cached != null) {
+            try { applyConfig(JSONObject(cached)) } catch (e: Exception) { applyConfig(null) }
+        }
         buildUi()
+        fetchConfig()
     }
+
+    private fun prefs() = getSharedPreferences("rxnyz", android.content.Context.MODE_PRIVATE)
 
     // ---------- Language ----------
     private fun t(id: String, en: String): String = if (lang == "en") en else id
@@ -100,8 +208,7 @@ class MainActivity : ComponentActivity() {
     private fun setLang(code: String) {
         if (code == lang) return
         lang = code
-        getSharedPreferences("rxnyz", android.content.Context.MODE_PRIVATE)
-            .edit().putString("lang", code).apply()
+        prefs().edit().putString("lang", code).apply()
         rebuildUi()
     }
 
@@ -112,8 +219,161 @@ class MainActivity : ComponentActivity() {
         fields.clear()
         buildUi()
         values.forEach { (k, v) -> fields[k]?.setText(v) }
+        fillCoachFields()
         val newScroll = container.parent as? ScrollView
         newScroll?.post { newScroll.scrollTo(0, scrollY) }
+    }
+
+    // ---------- Remote config ----------
+    private fun applyConfig(json: JSONObject?) {
+        cfg = json
+        applyTheme(json?.optJSONObject("theme"))
+    }
+
+    // Text that can be a plain string or {"id": "...", "en": "..."}
+    private fun cfgText(key: String): String {
+        val v = cfg?.opt(key) ?: return ""
+        return when (v) {
+            is String -> v
+            is JSONObject -> v.optString(lang, v.optString("en", ""))
+            else -> ""
+        }
+    }
+
+    private fun showCoachCard(): Boolean = cfg?.optBoolean("show_coach", true) ?: true
+
+    private fun cmpVersion(a: String, b: String): Int {
+        val x = a.removePrefix("v").split(".").map { it.trim().toIntOrNull() ?: 0 }
+        val y = b.removePrefix("v").split(".").map { it.trim().toIntOrNull() ?: 0 }
+        for (i in 0 until maxOf(x.size, y.size)) {
+            val d = x.getOrElse(i) { 0 }.compareTo(y.getOrElse(i) { 0 })
+            if (d != 0) return d
+        }
+        return 0
+    }
+
+    private fun outdated(): Boolean {
+        val min = cfg?.optString("min_version", "") ?: ""
+        return min.isNotBlank() && cmpVersion(APP_VERSION, min) < 0
+    }
+
+    private fun updateUrl(): String {
+        val u = cfg?.optString("update_url", "") ?: ""
+        return if (u.startsWith("https://")) u else ""
+    }
+
+    private fun updateMessage(): String = cfgText("update_message").ifBlank {
+        t("Versi baru aplikasi sudah tersedia. Silakan update.", "A new version of the app is available. Please update.")
+    }
+
+    private fun openUrl(url: String) {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (e: Exception) {
+            Toast.makeText(this, url, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun checkUpdateDialog() {
+        if (!outdated() || updateDialogShown) return
+        updateDialogShown = true
+        val url = updateUrl()
+        val b = android.app.AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle(t("Update diperlukan", "Update required"))
+            .setMessage(updateMessage())
+            .setNegativeButton(t("Nanti", "Later"), null)
+        if (url.isNotEmpty()) b.setPositiveButton("Download") { _, _ -> openUrl(url) }
+        b.show()
+    }
+
+    private fun httpGet(url: String, maxBytes: Int): ByteArray? {
+        var conn: HttpURLConnection? = null
+        return try {
+            val c = URL(url).openConnection() as HttpURLConnection
+            conn = c
+            c.connectTimeout = 6000
+            c.readTimeout = 8000
+            c.requestMethod = "GET"
+            c.setRequestProperty("Cache-Control", "no-cache")
+            if (c.responseCode != 200) return null
+            val out = ByteArrayOutputStream()
+            c.inputStream.use { ins ->
+                val buf = ByteArray(8192)
+                var total = 0
+                while (true) {
+                    val n = ins.read(buf)
+                    if (n < 0) break
+                    total += n
+                    if (total > maxBytes) return null
+                    out.write(buf, 0, n)
+                }
+            }
+            out.toByteArray()
+        } catch (e: Exception) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private fun logoFile() = File(filesDir, "remote_logo.png")
+
+    private fun saveLogo(bytes: ByteArray): Boolean {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return false
+        var sample = 1
+        while (max(bounds.outWidth, bounds.outHeight) / sample > 512) sample *= 2
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return false
+        return try {
+            logoFile().outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    private fun fetchConfig() {
+        Thread {
+            try {
+                // The minute-based suffix keeps GitHub's CDN cache from serving a stale file for long.
+                val raw = httpGet(CONFIG_URL + "?t=" + (System.currentTimeMillis() / 60000), 65536)
+                    ?: return@Thread
+                val text = String(raw, Charsets.UTF_8)
+                val json = JSONObject(text) // throws if the file is not valid JSON, so a typo never breaks the app
+                val p = prefs()
+                var changed = text != p.getString("cfg", null)
+
+                val logoUrl = json.optString("logo_url", "")
+                val cachedLogoUrl = p.getString("logo_url", "") ?: ""
+                if (logoUrl != cachedLogoUrl) {
+                    if (logoUrl.startsWith("https://")) {
+                        val bytes = httpGet(logoUrl, 3_000_000)
+                        if (bytes != null && saveLogo(bytes)) {
+                            p.edit().putString("logo_url", logoUrl).apply()
+                            changed = true
+                        }
+                    } else {
+                        logoFile().delete()
+                        p.edit().putString("logo_url", "").apply()
+                        changed = true
+                    }
+                }
+                if (changed) p.edit().putString("cfg", text).apply()
+
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    if (changed) {
+                        applyConfig(json)
+                        rebuildUi()
+                    }
+                    checkUpdateDialog()
+                }
+            } catch (e: Exception) {
+                // Offline or bad config: keep using what we already have.
+            }
+        }.start()
     }
 
     // ---------- UI helpers ----------
@@ -194,10 +454,24 @@ class MainActivity : ComponentActivity() {
     }
 
     // ---------- Logo ----------
-    // Uses res/drawable/logo.* when the build provides one, otherwise draws a built-in monogram.
+    // Order: logo downloaded from the server, then res/drawable/logo.* from the build, then a built-in monogram.
     private fun makeLogo(sizeDp: Int): View {
         val params = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp)).apply {
             setMargins(0, 0, dp(14), 0)
+        }
+        val f = logoFile()
+        if (f.exists()) {
+            val bmp = BitmapFactory.decodeFile(f.path)
+            if (bmp != null) {
+                return ImageView(this).apply {
+                    setImageBitmap(bmp)
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    background = shape(C_FIELD, 16)
+                    clipToOutline = true
+                    outlineProvider = ViewOutlineProvider.BACKGROUND
+                    layoutParams = params
+                }
+            }
         }
         val resId = resources.getIdentifier("logo", "drawable", packageName)
         if (resId != 0) {
@@ -218,7 +492,7 @@ class MainActivity : ComponentActivity() {
             typeface = Typeface.create("sans-serif-black", Typeface.NORMAL)
             background = GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
-                intArrayOf(0xFFFFE08A.toInt(), 0xFFF0A92B.toInt())
+                intArrayOf(mix(WHITE, C_ACCENT, 0.35f), mix(BLACK, C_ACCENT, 0.15f))
             ).apply { cornerRadius = dp(16).toFloat() }
             layoutParams = params
         }
@@ -251,20 +525,38 @@ class MainActivity : ComponentActivity() {
     }
 
     // ---------- Changelog ----------
-    private fun changelogText(): String = listOf(
-        "v1.2  •  ${t("terbaru", "latest")}" to t(
-            "• Logo di header\n• Changelog di dalam aplikasi\n• Pilihan bahasa Indonesia / English",
-            "• Header logo\n• In-app changelog\n• Indonesian / English language option"
-        ),
-        "v1.1" to t(
-            "• Tampilan baru: tema gelap modern\n• Editor pelatih: dompet dan atribut (coaching, negotiation, youth, management)\n• Tombol Set Maksimal untuk pelatih",
-            "• New look: modern dark theme\n• Coach editor: wallet and attributes (coaching, negotiation, youth, management)\n• Set Max button for the coach"
-        ),
-        "v1.0" to t(
-            "• Import dan export .imlsave (gzip)\n• Edit budget klub, wage cap, payroll, dan alokasi gaji\n• Edit pendapatan tercatat (TV, matchday, sponsor, Eropa) dan biaya operasional",
-            "• Import and export .imlsave (gzip)\n• Edit club budget, wage cap, payroll and wage allocation\n• Edit recorded revenue (TV, matchday, sponsor, Europe) and operating costs"
-        )
-    ).joinToString("\n\n") { (version, body) -> "$version\n$body" }
+    private fun changelogText(): String {
+        // The server can replace the changelog; otherwise use the built-in one.
+        val arr = cfg?.optJSONArray("changelog")
+        if (arr != null && arr.length() > 0) {
+            val sb = StringBuilder()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val body = o.optString(lang, o.optString("en", ""))
+                if (sb.isNotEmpty()) sb.append("\n\n")
+                sb.append(o.optString("version", "")).append("\n").append(body)
+            }
+            if (sb.isNotEmpty()) return sb.toString()
+        }
+        return listOf(
+            "v1.3  •  ${t("terbaru", "latest")}" to t(
+                "• Aplikasi sekarang online: tampilan bisa diperbarui dari server\n• Banner pengumuman dan pesan update\n• Logo dan tema warna bisa diganti dari server\n• Pengaturan tersimpan, tetap jalan saat offline",
+                "• The app is now online: its look can be updated from the server\n• Announcement banner and update notice\n• Logo and color theme can be changed from the server\n• Settings are cached, so it still works offline"
+            ),
+            "v1.2" to t(
+                "• Logo di header\n• Changelog di dalam aplikasi\n• Pilihan bahasa Indonesia / English",
+                "• Header logo\n• In-app changelog\n• Indonesian / English language option"
+            ),
+            "v1.1" to t(
+                "• Tampilan baru: tema gelap modern\n• Editor pelatih: dompet dan atribut (coaching, negotiation, youth, management)\n• Tombol Set Maksimal untuk pelatih",
+                "• New look: modern dark theme\n• Coach editor: wallet and attributes (coaching, negotiation, youth, management)\n• Set Max button for the coach"
+            ),
+            "v1.0" to t(
+                "• Import dan export .imlsave (gzip)\n• Edit budget klub, wage cap, payroll, dan alokasi gaji\n• Edit pendapatan tercatat (TV, matchday, sponsor, Eropa) dan biaya operasional",
+                "• Import and export .imlsave (gzip)\n• Edit club budget, wage cap, payroll and wage allocation\n• Edit recorded revenue (TV, matchday, sponsor, Europe) and operating costs"
+            )
+        ).joinToString("\n\n") { (version, body) -> "$version\n$body" }
+    }
 
     private fun showChangelog() {
         android.app.AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
@@ -278,6 +570,7 @@ class MainActivity : ComponentActivity() {
     private fun buildUi() {
         window.statusBarColor = C_BG
         window.navigationBarColor = C_BG
+        coachHint = null
 
         val scroll = ScrollView(this).apply {
             setBackgroundColor(C_BG)
@@ -301,7 +594,7 @@ class MainActivity : ComponentActivity() {
             setPadding(dp(20), dp(18), dp(20), dp(20))
             background = GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
-                intArrayOf(0xFF24345F.toInt(), 0xFF111827.toInt())
+                intArrayOf(C_HEAD1, C_HEAD2)
             ).apply {
                 cornerRadius = dp(24).toFloat()
                 setStroke(dp(1), C_STROKE)
@@ -314,7 +607,7 @@ class MainActivity : ComponentActivity() {
             gravity = Gravity.CENTER_VERTICAL
         }
         topRow.addView(
-            chip("V$APP_VERSION  •  OFFLINE", C_ACCENT_DIM, C_ACCENT),
+            chip("V$APP_VERSION  •  ONLINE", C_ACCENT_DIM, C_ACCENT),
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         )
         topRow.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
@@ -327,11 +620,12 @@ class MainActivity : ComponentActivity() {
         }
         brandRow.addView(makeLogo(64))
         val brandText = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        brandText.addView(tv("RXNYZ SAVE EDITOR", 21f, C_TEXT, "sans-serif-black"), lp())
-        brandText.addView(
-            tv(t("Editor save offline untuk eFootball Liga Utama 73", "Offline save editor for eFootball Liga Utama 73"), 12f, C_MUTED),
-            lp(top = 4)
-        )
+        val titleText = cfg?.optString("title", "")?.takeIf { it.isNotBlank() } ?: "RXNYZ SAVE EDITOR"
+        val subtitleText = cfgText("subtitle").ifBlank {
+            t("Editor save untuk eFootball Liga Utama 73", "Save editor for eFootball Liga Utama 73")
+        }
+        brandText.addView(tv(titleText, 21f, C_TEXT, "sans-serif-black"), lp())
+        brandText.addView(tv(subtitleText, 12f, C_MUTED), lp(top = 4))
         brandRow.addView(brandText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         header.addView(brandRow, lp(top = 18, bottom = 18))
 
@@ -343,6 +637,40 @@ class MainActivity : ComponentActivity() {
             button("📋  Changelog", C_FIELD, C_TEXT, C_FIELD_STROKE) { showChangelog() },
             lp(top = 10)
         )
+
+        // Update notice (only a message: the app keeps working)
+        if (outdated()) {
+            val url = updateUrl()
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(16), dp(14), dp(16), dp(14))
+                background = shape(C_ERR_DIM, 16, C_ERR, 1)
+            }
+            card.addView(
+                tv("⬆️  " + t("Versi baru diperlukan", "New version required"), 14f, C_ERR, "sans-serif-medium"),
+                lp()
+            )
+            card.addView(tv(updateMessage(), 12f, C_TEXT), lp(top = 6))
+            if (url.isNotEmpty()) {
+                card.addView(
+                    button("⬇  Download", C_ERR, 0xFF2A0A0A.toInt(), 0) { openUrl(url) },
+                    lp(top = 12)
+                )
+            }
+            container.addView(card, lp(bottom = 14))
+        }
+
+        // Announcement banner from the server
+        val bannerText = cfgText("banner")
+        if (bannerText.isNotBlank()) {
+            val banner = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(16), dp(14), dp(16), dp(14))
+                background = shape(C_ACCENT_DIM, 16, C_ACCENT, 1)
+            }
+            banner.addView(tv("📢  $bannerText", 13f, C_ACCENT), lp())
+            container.addView(banner, lp(bottom = 14))
+        }
 
         // Club / status card
         val clubCard = newCard()
@@ -368,21 +696,24 @@ class MainActivity : ComponentActivity() {
         addSection(t("🏢  OPERASIONAL", "🏢  OPERATIONS"), C_BLUE)
         addField(t("Biaya operasional bulanan (€M)", "Monthly operating costs (€M)"), "ops")
 
-        addSection(t("👔  PELATIH", "👔  COACH"), C_PURPLE)
-        coachHint = tv("", 12f, C_MUTED_DIM)
-        currentCard.addView(coachHint, lp(top = 4))
-        addField(t("Dompet pelatih (€)", "Coach wallet (€)"), "coach_wallet")
-        addField("Coaching (0–99)", "coach_coaching")
-        addField("Negotiation (0–99)", "coach_negotiation")
-        addField("Youth (0–99)", "coach_youth")
-        addField("Management (0–99)", "coach_management")
-        currentCard.addView(
-            button(
-                t("⚡  Set Maksimal (semua 99 + dompet 2 miliar)", "⚡  Set Max (all 99 + 2 billion wallet)"),
-                C_FIELD, C_PURPLE, C_FIELD_STROKE
-            ) { maxCoach() },
-            lp(top = 16)
-        )
+        if (showCoachCard()) {
+            addSection(t("👔  PELATIH", "👔  COACH"), C_PURPLE)
+            val hint = tv("", 12f, C_MUTED_DIM)
+            coachHint = hint
+            currentCard.addView(hint, lp(top = 4))
+            addField(t("Dompet pelatih (€)", "Coach wallet (€)"), "coach_wallet")
+            addField("Coaching (0–99)", "coach_coaching")
+            addField("Negotiation (0–99)", "coach_negotiation")
+            addField("Youth (0–99)", "coach_youth")
+            addField("Management (0–99)", "coach_management")
+            currentCard.addView(
+                button(
+                    t("⚡  Set Maksimal (semua 99 + dompet 2 miliar)", "⚡  Set Max (all 99 + 2 billion wallet)"),
+                    C_FIELD, C_PURPLE, C_FIELD_STROKE
+                ) { maxCoach() },
+                lp(top = 16)
+            )
+        }
 
         // Actions
         container.addView(
@@ -417,6 +748,16 @@ class MainActivity : ComponentActivity() {
                 t(
                     "Selalu simpan sebagai file baru. Jangan hapus backup save asli.",
                     "Always export as a new file. Do not delete your original save backup."
+                ),
+                12f, C_MUTED
+            ),
+            lp(top = 8)
+        )
+        note.addView(
+            tv(
+                t(
+                    "🌐  Aplikasi mengambil pengaturan tampilan (tema, logo, pengumuman) dari server. File save kamu tidak pernah dikirim ke mana pun, semua proses edit terjadi di HP.",
+                    "🌐  The app downloads its display settings (theme, logo, announcements) from a server. Your save file is never uploaded anywhere; all editing happens on your phone."
                 ),
                 12f, C_MUTED
             ),
@@ -470,7 +811,7 @@ class MainActivity : ComponentActivity() {
         }
         setStatus(msg, kind)
 
-        coachHint.text = when {
+        coachHint?.text = when {
             !hasSave -> t("Import save untuk mengedit data pelatih.", "Import a save to edit the coach.")
             hasCoach -> t(
                 "Atribut 0–99 • Dompet di atas 2.147.483.647 bisa tampil aneh di game, tes pakai salinan",
@@ -527,6 +868,9 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // True when the coach card is on screen (the server can hide it).
+    private fun coachUi(): Boolean = fields.containsKey("coach_wallet")
+
     private fun maxCoach() {
         if (coach == null) {
             Toast.makeText(
@@ -541,6 +885,24 @@ class MainActivity : ComponentActivity() {
         fields["coach_negotiation"]?.setText("99")
         fields["coach_youth"]?.setText("99")
         fields["coach_management"]?.setText("99")
+    }
+
+    // Fills empty coach fields from the loaded save (used when the coach card reappears after a config change).
+    private fun fillCoachFields() {
+        val co = coach ?: return
+        val attrs = co.optJSONObject("attributes")
+        val wallet = co.optJSONObject("wallet")
+        fun fillIf(key: String, v: Double) {
+            val f = fields[key] ?: return
+            if (f.text.isNullOrEmpty()) put(key, v)
+        }
+        if (wallet != null) fillIf("coach_wallet", wallet.optDouble("balance_eur", 0.0))
+        if (attrs != null) {
+            fillIf("coach_coaching", attrs.optDouble("coaching", 0.0))
+            fillIf("coach_negotiation", attrs.optDouble("negotiation", 0.0))
+            fillIf("coach_youth", attrs.optDouble("youth", 0.0))
+            fillIf("coach_management", attrs.optDouble("management", 0.0))
+        }
     }
 
     // Keep the original number type (int/long vs double) when writing a value back.
@@ -659,6 +1021,7 @@ class MainActivity : ComponentActivity() {
 
     private fun preview() {
         try {
+            val withCoach = coach != null && coachUi()
             val lines = listOf(
                 "${t("Transfer budget klub", "Club transfer budget")}: €${read("club_budget")}M",
                 "${t("Batas gaji mingguan", "Weekly wage cap")}: €${read("wage_cap")}K",
@@ -669,14 +1032,14 @@ class MainActivity : ComponentActivity() {
                 "Sponsor: €${read("rev_sponsor")}M",
                 "${t("Bonus Eropa", "European bonus")}: €${read("rev_europe")}M",
                 "${t("Operasional", "Operations")}: €${read("ops")}M"
-            ) + if (coach != null) listOf(
+            ) + if (withCoach) listOf(
                 "${t("Dompet pelatih", "Coach wallet")}: €${read("coach_wallet")}",
                 "Coaching: ${read("coach_coaching")}",
                 "Negotiation: ${read("coach_negotiation")}",
                 "Youth: ${read("coach_youth")}",
                 "Management: ${read("coach_management")}"
             ) else emptyList<String>()
-            val warn = if (coach != null && read("coach_wallet") > INT_LIMIT)
+            val warn = if (withCoach && read("coach_wallet") > INT_LIMIT)
                 "\n\n" + t(
                     "⚠ Dompet pelatih di atas 2.147.483.647. Tes dulu di game pakai salinan save.",
                     "⚠ Coach wallet is above 2,147,483,647. Test in-game on a copy of the save first."
@@ -713,7 +1076,8 @@ class MainActivity : ComponentActivity() {
                 t("Nilai keuangan tidak boleh negatif.", "Finance values must not be negative.")
             }
 
-            val co = coach
+            // If the server hides the coach card, the coach data is left untouched.
+            val co = if (coachUi()) coach else null
             if (co != null) {
                 val attrs = co.optJSONObject("attributes")
                     ?: error(t("Atribut pelatih tidak ditemukan", "Coach attributes not found"))
