@@ -47,6 +47,12 @@ jobs:
       - name: Fix singleLine
         run: sed -i 's/singleLine = true/setSingleLine(true)/' src/RXNYZ_Save_Editor_V1/app/src/main/java/com/rxnyz/saveeditor/MainActivity.kt
 
+      - name: Use custom MainActivity
+        run: |
+          if [ -f MainActivity.kt ]; then
+            cp MainActivity.kt src/RXNYZ_Save_Editor_V1/app/src/main/java/com/rxnyz/saveeditor/MainActivity.kt
+          fi
+
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
