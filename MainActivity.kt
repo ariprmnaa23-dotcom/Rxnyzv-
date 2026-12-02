@@ -37,6 +37,12 @@ private val C_ERR = 0xFFFF7A7A.toInt()
 private val C_ERR_DIM = 0xFF3A1A1F.toInt()
 private val C_WARN_DIM = 0xFF2A2312.toInt()
 private val C_BLUE = 0xFF6EA8FF.toInt()
+private val C_PURPLE = 0xFFB794F6.toInt()
+
+// Largest integer a double (and JSON in JS) represents exactly.
+private const val MAX_WALLET = 9007199254740991.0
+private const val INT_LIMIT = 2147483647.0
+private val COACH_KEYS = listOf("coach_wallet", "coach_coaching", "coach_negotiation", "coach_youth", "coach_management")
 
 class MainActivity : ComponentActivity() {
     private var rootJson: JSONObject? = null
@@ -44,6 +50,8 @@ class MainActivity : ComponentActivity() {
     private var world: JSONObject? = null
     private var club: JSONObject? = null
     private var ledger: JSONArray? = null
+    private var coach: JSONObject? = null
+    private lateinit var coachHint: TextView
     private var teamId = ""
     private var compId = ""
     private var teamName = "Unknown club"
@@ -213,6 +221,19 @@ class MainActivity : ComponentActivity() {
         addSection("🏢  OPERASIONAL", C_BLUE)
         addField("Biaya operasional bulanan (€M)", "ops")
 
+        addSection("👔  PELATIH", C_PURPLE)
+        coachHint = tv("Import save untuk mengedit data pelatih.", 12f, C_MUTED_DIM)
+        currentCard.addView(coachHint, lp(top = 4))
+        addField("Dompet pelatih (€)", "coach_wallet")
+        addField("Coaching (0–99)", "coach_coaching")
+        addField("Negotiation (0–99)", "coach_negotiation")
+        addField("Youth (0–99)", "coach_youth")
+        addField("Management (0–99)", "coach_management")
+        currentCard.addView(
+            button("⚡  Set Maksimal (semua 99 + dompet 2 miliar)", C_FIELD, C_PURPLE, C_FIELD_STROKE) { maxCoach() },
+            lp(top = 16)
+        )
+
         // Actions
         container.addView(
             button("👁  Preview Perubahan", C_CARD, C_TEXT, C_FIELD_STROKE) { preview() },
@@ -324,16 +345,60 @@ class MainActivity : ComponentActivity() {
             put("rev_matchday", sumLedger("matchday"))
             put("rev_sponsor", sumLedger("sponsor"))
             put("rev_europe", sumLedger("europe"))
+            val coachText = meta.optString("iml_coach_v1")
+            val co: JSONObject? = try {
+                if (coachText.isNotBlank()) JSONObject(coachText) else null
+            } catch (e: Exception) {
+                null
+            }
+            coach = co
+            val attrs = co?.optJSONObject("attributes")
+            val wallet = co?.optJSONObject("wallet")
+            if (wallet != null) put("coach_wallet", wallet.optDouble("balance_eur", 0.0))
+            if (attrs != null) {
+                put("coach_coaching", attrs.optDouble("coaching", 0.0))
+                put("coach_negotiation", attrs.optDouble("negotiation", 0.0))
+                put("coach_youth", attrs.optDouble("youth", 0.0))
+                put("coach_management", attrs.optDouble("management", 0.0))
+            }
             clubHeader.text = teamName
             clubMeta.text = "Musim ${summary.optInt("season")} • Matchday ${summary.optInt("round")}"
             setStatus("Save terbaca • Klub ID $teamId • Kompetisi $compId • ${decoded.size / 1024} KB", 1)
             setEditorEnabled(true)
+            val hasCoach = co != null && attrs != null && wallet != null
+            setCoachEnabled(hasCoach)
+            coachHint.text = if (hasCoach) "Atribut 0–99 • Dompet di atas 2.147.483.647 bisa tampil aneh di game, tes pakai salinan"
+            else "Data pelatih tidak ditemukan di save ini."
             Toast.makeText(this, "Save berhasil diimport", Toast.LENGTH_SHORT).show()
         } catch (e: Exception) {
             setEditorEnabled(false)
             setStatus("Gagal membaca save: ${e.message}", 2)
             Toast.makeText(this, "File tidak dikenali atau rusak", Toast.LENGTH_LONG).show()
         }
+    }
+
+    private fun setCoachEnabled(enabled: Boolean) {
+        COACH_KEYS.forEach {
+            fields[it]?.isEnabled = enabled
+            fields[it]?.alpha = if (enabled) 1f else 0.45f
+        }
+    }
+
+    private fun maxCoach() {
+        if (coach == null) {
+            Toast.makeText(this, "Import save dengan data pelatih dulu", Toast.LENGTH_SHORT).show()
+            return
+        }
+        fields["coach_wallet"]?.setText("2000000000")
+        fields["coach_coaching"]?.setText("99")
+        fields["coach_negotiation"]?.setText("99")
+        fields["coach_youth"]?.setText("99")
+        fields["coach_management"]?.setText("99")
+    }
+
+    // Keep the original number type (int/long vs double) when writing a value back.
+    private fun putNum(obj: JSONObject, key: String, value: Double) {
+        if (obj.opt(key) is Double) obj.put(key, value) else obj.put(key, Math.round(value))
     }
 
     private fun sumLedger(kind: String): Double {
@@ -367,10 +432,19 @@ class MainActivity : ComponentActivity() {
                 "Sponsor: €${read("rev_sponsor")}M",
                 "European bonus: €${read("rev_europe")}M",
                 "Operasional: €${read("ops")}M"
-            )
+            ) + if (coach != null) listOf(
+                "Dompet pelatih: €${read("coach_wallet")}",
+                "Coaching: ${read("coach_coaching")}",
+                "Negotiation: ${read("coach_negotiation")}",
+                "Youth: ${read("coach_youth")}",
+                "Management: ${read("coach_management")}"
+            ) else emptyList<String>()
+            val warn = if (coach != null && read("coach_wallet") > INT_LIMIT)
+                "\n\n⚠ Dompet pelatih di atas 2.147.483.647. Tes dulu di game pakai salinan save."
+            else ""
             android.app.AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
                 .setTitle("Preview nilai yang akan disimpan")
-                .setMessage(lines.joinToString("\n"))
+                .setMessage(lines.joinToString("\n") + warn)
                 .setPositiveButton("OK", null)
                 .show()
         } catch (e: Exception) {
@@ -399,6 +473,21 @@ class MainActivity : ComponentActivity() {
                 "Nilai keuangan tidak boleh negatif."
             }
 
+            val co = coach
+            if (co != null) {
+                val attrs = co.optJSONObject("attributes") ?: error("Atribut pelatih tidak ditemukan")
+                val wallet = co.optJSONObject("wallet") ?: error("Dompet pelatih tidak ditemukan")
+                val walletValue = read("coach_wallet")
+                require(walletValue >= 0 && walletValue <= MAX_WALLET) {
+                    "Dompet pelatih harus 0 sampai 9.007.199.254.740.991."
+                }
+                val names = listOf("coaching", "negotiation", "youth", "management")
+                val values = names.map { read("coach_$it") }
+                require(values.all { it >= 0 && it <= 99 }) { "Atribut pelatih harus 0 sampai 99." }
+                names.forEachIndexed { i, n -> putNum(attrs, n, values[i]) }
+                putNum(wallet, "balance_eur", walletValue)
+            }
+
             c.put("budget", budget)
             f.put("budget", budget)
             c.put("wage_cap", cap)
@@ -414,6 +503,7 @@ class MainActivity : ComponentActivity() {
             val meta = parsed.getJSONObject("meta")
             meta.put("iml_finance_v1", f.toString())
             meta.put("iml_world_lg_$compId", w.toString())
+            if (co != null) meta.put("iml_coach_v1", co.toString())
 
             val out = ByteArrayOutputStream()
             GZIPOutputStream(out).use { gz ->
