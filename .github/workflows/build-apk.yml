@@ -51,13 +51,23 @@ jobs:
         run: |
           if [ -f MainActivity.kt ]; then
             cp MainActivity.kt src/RXNYZ_Save_Editor_V1/app/src/main/java/com/rxnyz/saveeditor/MainActivity.kt
+            echo "MainActivity.kt custom dipakai"
+          else
+            echo "TIDAK ADA MainActivity.kt di root repo"
           fi
 
       - name: Use custom logo
         run: |
-          if [ -f logo.png ]; then
+          echo "Isi root repo:"
+          ls -la
+          LOGO=$(find . -maxdepth 1 -type f -iregex './logo\.\(png\|jpg\|jpeg\|webp\)' | head -n 1)
+          if [ -n "$LOGO" ]; then
+            EXT=$(echo "${LOGO##*.}" | tr 'A-Z' 'a-z')
             mkdir -p src/RXNYZ_Save_Editor_V1/app/src/main/res/drawable
-            cp logo.png src/RXNYZ_Save_Editor_V1/app/src/main/res/drawable/logo.png
+            cp "$LOGO" "src/RXNYZ_Save_Editor_V1/app/src/main/res/drawable/logo.$EXT"
+            echo "Logo dipakai: $LOGO"
+          else
+            echo "TIDAK ADA file logo.* di root repo"
           fi
 
       - uses: actions/setup-java@v5
