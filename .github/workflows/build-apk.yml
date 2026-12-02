@@ -56,7 +56,7 @@ jobs:
             echo "TIDAK ADA MainActivity.kt di root repo"
           fi
 
-      - name: Use custom logo
+      - name: Use custom logo and app icon
         run: |
           echo "Isi root repo:"
           ls -la
@@ -65,7 +65,9 @@ jobs:
             EXT=$(echo "${LOGO##*.}" | tr 'A-Z' 'a-z')
             mkdir -p src/RXNYZ_Save_Editor_V1/app/src/main/res/drawable
             cp "$LOGO" "src/RXNYZ_Save_Editor_V1/app/src/main/res/drawable/logo.$EXT"
-            echo "Logo dipakai: $LOGO"
+            sed -i 's|<application|<application android:icon="@drawable/logo" android:roundIcon="@drawable/logo"|' src/RXNYZ_Save_Editor_V1/app/src/main/AndroidManifest.xml
+            echo "Logo dan icon app dipakai: $LOGO"
+            grep -n "android:icon" src/RXNYZ_Save_Editor_V1/app/src/main/AndroidManifest.xml
           else
             echo "TIDAK ADA file logo.* di root repo"
           fi
