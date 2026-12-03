@@ -1,7 +1,7 @@
 package com.rxnyz.saveeditor
 
-import android.animation.AnimatorSet
 import android.animation.ObjectAnimator
+import android.animation.PropertyValuesHolder
 import android.animation.ValueAnimator
 import android.content.Intent
 import android.content.res.ColorStateList
@@ -10,7 +10,6 @@ import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.RippleDrawable
 import android.net.Uri
 import android.os.Bundle
@@ -20,7 +19,7 @@ import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.animation.DecelerateInterpolator
-import android.view.animation.OvershootInterpolator
+import android.view.animation.LinearInterpolator
 import android.widget.*
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
@@ -36,29 +35,29 @@ import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 import kotlin.math.max
 
-private const val APP_VERSION = "1.3"
+private const val APP_VERSION = "1.4"
 
 // Remote config: edit config.json in the GitHub repo and every installed app picks it up.
 private const val CONFIG_URL = "https://raw.githubusercontent.com/ariprmnaa23-dotcom/Rxnyzv-/main/config.json"
 
 // ---------- Palette (defaults; the remote "theme" block can override these) ----------
-private val D_BG = 0xFF060A12.toInt()
-private val D_CARD = 0xFF0C1220.toInt()
-private val D_STROKE = 0xFF1A2438.toInt()
-private val D_FIELD = 0xFF080E18.toInt()
-private val D_FIELD_STROKE = 0xFF1E2A40.toInt()
-private val D_TEXT = 0xFFF2F5FA.toInt()
-private val D_MUTED = 0xFF8B97AD.toInt()
-private val D_MUTED_DIM = 0xFF4E5A70.toInt()
-private val D_ACCENT = 0xFFE8B84A.toInt()
-private val D_ACCENT_DIM = 0xFF2E2610.toInt()
-private val D_ON_ACCENT = 0xFF14100A.toInt()
-private val D_OK = 0xFF2BD48A.toInt()
-private val D_OK_DIM = 0xFF0F2A1E.toInt()
-private val D_ON_OK = 0xFF04150C.toInt()
-private val D_WARN_DIM = 0xFF241C0C.toInt()
-private val D_HEAD1 = 0xFF1A2740.toInt()
-private val D_HEAD2 = 0xFF0A101C.toInt()
+private val D_BG = 0xFF0A0E16.toInt()
+private val D_CARD = 0xFF121926.toInt()
+private val D_STROKE = 0xFF1F2A3F.toInt()
+private val D_FIELD = 0xFF0C111B.toInt()
+private val D_FIELD_STROKE = 0xFF26324A.toInt()
+private val D_TEXT = 0xFFF1F4FA.toInt()
+private val D_MUTED = 0xFF8D99B0.toInt()
+private val D_MUTED_DIM = 0xFF55617A.toInt()
+private val D_ACCENT = 0xFFFFC94A.toInt()
+private val D_ACCENT_DIM = 0xFF3A3017.toInt()
+private val D_ON_ACCENT = 0xFF1A1405.toInt()
+private val D_OK = 0xFF3DDC97.toInt()
+private val D_OK_DIM = 0xFF123226.toInt()
+private val D_ON_OK = 0xFF06210F.toInt()
+private val D_WARN_DIM = 0xFF2A2312.toInt()
+private val D_HEAD1 = 0xFF24345F.toInt()
+private val D_HEAD2 = 0xFF111827.toInt()
 private val WHITE = 0xFFFFFFFF.toInt()
 private val BLACK = 0xFF000000.toInt()
 
@@ -80,10 +79,10 @@ private var C_WARN_DIM = D_WARN_DIM
 private var C_HEAD1 = D_HEAD1
 private var C_HEAD2 = D_HEAD2
 
-private val C_ERR = 0xFFFF6B6B.toInt()
-private val C_ERR_DIM = 0xFF2E1518.toInt()
-private val C_BLUE = 0xFF5B9CFF.toInt()
-private val C_PURPLE = 0xFFA78BFA.toInt()
+private val C_ERR = 0xFFFF7A7A.toInt()
+private val C_ERR_DIM = 0xFF3A1A1F.toInt()
+private val C_BLUE = 0xFF6EA8FF.toInt()
+private val C_PURPLE = 0xFFB794F6.toInt()
 
 // Mix of two colors: a * t + b * (1 - t)
 private fun mix(a: Int, b: Int, t: Float): Int {
@@ -124,24 +123,24 @@ private fun applyTheme(theme: JSONObject?) {
     if (text != null) C_TEXT = text
 
     if (bg != null || card != null) {
-        C_FIELD = mix(C_BG, C_CARD, 0.55f)
-        C_STROKE = mix(WHITE, C_CARD, 0.07f)
-        C_FIELD_STROKE = mix(WHITE, C_CARD, 0.12f)
+        C_FIELD = mix(C_BG, C_CARD, 0.5f)
+        C_STROKE = mix(WHITE, C_CARD, 0.08f)
+        C_FIELD_STROKE = mix(WHITE, C_CARD, 0.14f)
     }
     if (bg != null || text != null) {
-        C_MUTED = mix(C_TEXT, C_BG, 0.52f)
-        C_MUTED_DIM = mix(C_TEXT, C_BG, 0.28f)
+        C_MUTED = mix(C_TEXT, C_BG, 0.55f)
+        C_MUTED_DIM = mix(C_TEXT, C_BG, 0.3f)
     }
     if (accent != null || bg != null) {
-        C_ACCENT_DIM = mix(C_ACCENT, C_BG, 0.16f)
-        C_WARN_DIM = mix(C_ACCENT, C_BG, 0.09f)
+        C_ACCENT_DIM = mix(C_ACCENT, C_BG, 0.18f)
+        C_WARN_DIM = mix(C_ACCENT, C_BG, 0.10f)
     }
     if (accent != null) C_ON_ACCENT = if (lum(C_ACCENT) > 0.55f) D_ON_ACCENT else WHITE
-    if (ok != null || bg != null) C_OK_DIM = mix(C_OK, C_BG, 0.14f)
+    if (ok != null || bg != null) C_OK_DIM = mix(C_OK, C_BG, 0.15f)
     if (ok != null) C_ON_OK = if (lum(C_OK) > 0.55f) D_ON_OK else WHITE
     if (accent != null || bg != null || card != null) {
-        C_HEAD1 = mix(C_ACCENT, C_BG, 0.18f)
-        C_HEAD2 = mix(C_BG, C_CARD, 0.45f)
+        C_HEAD1 = mix(C_ACCENT, C_BG, 0.22f)
+        C_HEAD2 = mix(C_BG, C_CARD, 0.5f)
     }
 }
 
@@ -161,7 +160,7 @@ class MainActivity : ComponentActivity() {
     private var compId = ""
     private var teamName = "Unknown club"
 
-    // UI / app state
+    // UI / app state (kept so the screen can be rebuilt when language or remote config changes)
     private var lang = "id"
     private var hasSave = false
     private var hasCoach = false
@@ -176,6 +175,10 @@ class MainActivity : ComponentActivity() {
     private var cfg: JSONObject? = null
     private var updateDialogShown = false
 
+    // Running animations (cancelled on rebuild/destroy, paused while the app is in the background)
+    private val anims = mutableListOf<ValueAnimator>()
+    private var entranceDone = false
+
     private val fields = linkedMapOf<String, EditText>()
     private lateinit var status: TextView
     private lateinit var clubHeader: TextView
@@ -183,12 +186,6 @@ class MainActivity : ComponentActivity() {
     private var coachHint: TextView? = null
     private lateinit var container: LinearLayout
     private lateinit var currentCard: LinearLayout
-    private var logoView: View? = null
-    private var primaryBtn: Button? = null
-
-    // Continuous animations
-    private var pulseAnimator: ValueAnimator? = null
-    private var glowAnimator: ValueAnimator? = null
 
     private val openSave = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) loadSave(uri)
@@ -204,6 +201,7 @@ class MainActivity : ComponentActivity() {
         val sys = Locale.getDefault().language
         lang = saved ?: if (sys == "in" || sys == "id") "id" else "en"
 
+        // Use the last config we saw (works offline), then refresh from the server.
         val cached = prefs.getString("cfg", null)
         if (cached != null) {
             try { applyConfig(JSONObject(cached)) } catch (e: Exception) { applyConfig(null) }
@@ -212,9 +210,19 @@ class MainActivity : ComponentActivity() {
         fetchConfig()
     }
 
+    override fun onPause() {
+        super.onPause()
+        anims.forEach { it.pause() }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        anims.forEach { it.resume() }
+    }
+
     override fun onDestroy() {
-        pulseAnimator?.cancel()
-        glowAnimator?.cancel()
+        anims.forEach { it.cancel() }
+        anims.clear()
         super.onDestroy()
     }
 
@@ -231,8 +239,6 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun rebuildUi() {
-        pulseAnimator?.cancel()
-        glowAnimator?.cancel()
         val values = fields.mapValues { it.value.text.toString() }
         val oldScroll = container.parent as? ScrollView
         val scrollY = oldScroll?.scrollY ?: 0
@@ -250,6 +256,7 @@ class MainActivity : ComponentActivity() {
         applyTheme(json?.optJSONObject("theme"))
     }
 
+    // Text that can be a plain string or {"id": "...", "en": "..."}
     private fun cfgText(key: String): String {
         val v = cfg?.opt(key) ?: return ""
         return when (v) {
@@ -257,6 +264,88 @@ class MainActivity : ComponentActivity() {
             is JSONObject -> v.optString(lang, v.optString("en", ""))
             else -> ""
         }
+    }
+
+    // ---------- Animations ----------
+    private fun animationsOn(): Boolean {
+        if (!(cfg?.optBoolean("animations", true) ?: true)) return false
+        // Respect the system "remove animations" accessibility setting.
+        return try {
+            android.provider.Settings.Global.getFloat(
+                contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f
+            ) != 0f
+        } catch (e: Exception) {
+            true
+        }
+    }
+
+    private fun bannerScroll(): Boolean = cfg?.optBoolean("banner_scroll", true) ?: true
+
+    // Running-text banner: slides from the right edge to the left edge, then repeats.
+    private fun makeTicker(text: String): View {
+        val frame = FrameLayout(this)
+        val label = TextView(this).apply {
+            this.text = text
+            textSize = 13f
+            setTextColor(C_ACCENT)
+            setSingleLine(true)
+        }
+        label.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
+        val textWidth = label.measuredWidth
+        frame.addView(label, FrameLayout.LayoutParams(textWidth, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        fun start(tries: Int) {
+            if (!frame.isAttachedToWindow) return
+            val w = frame.width
+            if (w <= 0) {
+                if (tries < 20) frame.postDelayed({ start(tries + 1) }, 100)
+                return
+            }
+            val distance = (w + textWidth).toFloat()
+            val anim = ValueAnimator.ofFloat(w.toFloat(), -textWidth.toFloat()).apply {
+                duration = (distance / dp(55) * 1000f).toLong().coerceAtLeast(4000L)
+                interpolator = LinearInterpolator()
+                repeatCount = ValueAnimator.INFINITE
+                addUpdateListener { label.translationX = it.animatedValue as Float }
+            }
+            anims.add(anim)
+            anim.start()
+        }
+        frame.post { start(0) }
+        return frame
+    }
+
+    // Cards fade in and slide up one after another when the app opens.
+    private fun animateEntrance() {
+        val n = container.childCount
+        for (i in 0 until n) {
+            val v = container.getChildAt(i)
+            v.alpha = 0f
+            v.translationY = dp(18).toFloat()
+            v.animate()
+                .alpha(1f)
+                .translationY(0f)
+                .setStartDelay(minOf(i, 9) * 70L)
+                .setDuration(380)
+                .setInterpolator(DecelerateInterpolator())
+                .start()
+        }
+    }
+
+    // Gentle heartbeat on the header logo.
+    private fun startPulse(view: View) {
+        val a = ObjectAnimator.ofPropertyValuesHolder(
+            view,
+            PropertyValuesHolder.ofFloat(View.SCALE_X, 1f, 1.07f),
+            PropertyValuesHolder.ofFloat(View.SCALE_Y, 1f, 1.07f)
+        ).apply {
+            duration = 1300
+            repeatCount = ValueAnimator.INFINITE
+            repeatMode = ValueAnimator.REVERSE
+            interpolator = AccelerateDecelerateInterpolator()
+        }
+        anims.add(a)
+        a.start()
     }
 
     private fun showCoachCard(): Boolean = cfg?.optBoolean("show_coach", true) ?: true
@@ -356,10 +445,11 @@ class MainActivity : ComponentActivity() {
     private fun fetchConfig() {
         Thread {
             try {
+                // The minute-based suffix keeps GitHub's CDN cache from serving a stale file for long.
                 val raw = httpGet(CONFIG_URL + "?t=" + (System.currentTimeMillis() / 60000), 65536)
                     ?: return@Thread
                 val text = String(raw, Charsets.UTF_8)
-                val json = JSONObject(text)
+                val json = JSONObject(text) // throws if the file is not valid JSON, so a typo never breaks the app
                 val p = prefs()
                 var changed = text != p.getString("cfg", null)
 
@@ -389,7 +479,7 @@ class MainActivity : ComponentActivity() {
                     checkUpdateDialog()
                 }
             } catch (e: Exception) {
-                // Offline or bad config
+                // Offline or bad config: keep using what we already have.
             }
         }.start()
     }
@@ -404,23 +494,6 @@ class MainActivity : ComponentActivity() {
             if (strokeDp > 0) setStroke(dp(strokeDp), strokeColor)
         }
 
-    private fun shapeLeftAccent(fill: Int, accent: Int, radiusDp: Int = 18): LayerDrawable {
-        val bg = GradientDrawable().apply {
-            setColor(fill)
-            cornerRadius = dp(radiusDp).toFloat()
-        }
-        val bar = GradientDrawable().apply {
-            setColor(accent)
-            cornerRadii = floatArrayOf(
-                dp(radiusDp).toFloat(), 0f, 0f, dp(radiusDp).toFloat(),
-                0f, dp(radiusDp).toFloat(), dp(radiusDp).toFloat(), 0f
-            )
-        }
-        val layers = LayerDrawable(arrayOf(bg, bar))
-        layers.setLayerInset(1, 0, 0, dp(320), 0) // thin left bar
-        return layers
-    }
-
     private fun lp(
         top: Int = 0,
         bottom: Int = 0,
@@ -430,16 +503,12 @@ class MainActivity : ComponentActivity() {
             setMargins(0, dp(top), 0, dp(bottom))
         }
 
-    private fun tv(text: String, size: Float, color: Int, family: String? = null, bold: Boolean = false): TextView =
+    private fun tv(text: String, size: Float, color: Int, family: String? = null): TextView =
         TextView(this).apply {
             this.text = text
             textSize = size
             setTextColor(color)
-            if (family != null) {
-                typeface = Typeface.create(family, if (bold) Typeface.BOLD else Typeface.NORMAL)
-            } else if (bold) {
-                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            }
+            if (family != null) typeface = Typeface.create(family, Typeface.NORMAL)
         }
 
     private fun chip(text: String, bg: Int, fg: Int): TextView =
@@ -448,23 +517,18 @@ class MainActivity : ComponentActivity() {
             textSize = 11f
             setTextColor(fg)
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            letterSpacing = 0.08f
-            setPadding(dp(12), dp(6), dp(12), dp(6))
-            background = shape(bg, 14)
+            letterSpacing = 0.06f
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            background = shape(bg, 12)
         }
 
-    private fun newCard(withAccent: Boolean = false, accentColor: Int = C_ACCENT): LinearLayout {
+    private fun newCard(): LinearLayout {
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(16), dp(18), dp(18))
-            background = if (withAccent) {
-                shapeLeftAccent(C_CARD, accentColor, 18)
-            } else {
-                shape(C_CARD, 18, C_STROKE, 1)
-            }
-            elevation = dp(2).toFloat()
+            background = shape(C_CARD, 20, C_STROKE, 1)
         }
-        container.addView(card, lp(bottom = 12))
+        container.addView(card, lp(bottom = 14))
         return card
     }
 
@@ -476,14 +540,15 @@ class MainActivity : ComponentActivity() {
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             setTextColor(fg)
             stateListAnimator = null
-            minimumHeight = dp(52)
-            setPadding(dp(16), dp(12), dp(16), dp(12))
-            val base = shape(fill, 14, strokeColor, if (strokeColor != 0) 1 else 0)
+            minimumHeight = dp(54)
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+            val base = shape(fill, 16, strokeColor, if (strokeColor != 0) 1 else 0)
             background = RippleDrawable(ColorStateList.valueOf(0x33FFFFFF), base, null)
             setOnClickListener { action() }
         }
 
     private fun setStatus(msg: String, kind: Int) {
+        // kind: 0 = neutral, 1 = ok, 2 = error
         val bg: Int
         val fg: Int
         when (kind) {
@@ -497,6 +562,7 @@ class MainActivity : ComponentActivity() {
     }
 
     // ---------- Logo ----------
+    // Order: logo downloaded from the server, then res/drawable/logo.* from the build, then a built-in monogram.
     private fun makeLogo(sizeDp: Int): View {
         val params = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp)).apply {
             setMargins(0, 0, dp(14), 0)
@@ -534,7 +600,7 @@ class MainActivity : ComponentActivity() {
             typeface = Typeface.create("sans-serif-black", Typeface.NORMAL)
             background = GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
-                intArrayOf(mix(WHITE, C_ACCENT, 0.4f), mix(BLACK, C_ACCENT, 0.12f))
+                intArrayOf(mix(WHITE, C_ACCENT, 0.35f), mix(BLACK, C_ACCENT, 0.15f))
             ).apply { cornerRadius = dp(16).toFloat() }
             layoutParams = params
         }
@@ -543,7 +609,7 @@ class MainActivity : ComponentActivity() {
     private fun langToggle(): LinearLayout {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            background = shape(C_FIELD, 18, C_FIELD_STROKE, 1)
+            background = shape(C_FIELD, 20, C_FIELD_STROKE, 1)
             setPadding(dp(3), dp(3), dp(3), dp(3))
         }
         listOf("id" to "ID", "en" to "EN").forEach { (code, name) ->
@@ -554,7 +620,7 @@ class MainActivity : ComponentActivity() {
                 textSize = 12f
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 setTextColor(if (active) C_ON_ACCENT else C_MUTED)
-                background = if (active) shape(C_ACCENT, 14) else null
+                background = if (active) shape(C_ACCENT, 16) else null
                 setPadding(dp(14), dp(6), dp(14), dp(6))
                 setOnClickListener { setLang(code) }
             }
@@ -568,6 +634,7 @@ class MainActivity : ComponentActivity() {
 
     // ---------- Changelog ----------
     private fun changelogText(): String {
+        // The server can replace the changelog; otherwise use the built-in one.
         val arr = cfg?.optJSONArray("changelog")
         if (arr != null && arr.length() > 0) {
             val sb = StringBuilder()
@@ -580,7 +647,11 @@ class MainActivity : ComponentActivity() {
             if (sb.isNotEmpty()) return sb.toString()
         }
         return listOf(
-            "v1.3  •  ${t("terbaru", "latest")}" to t(
+            "v1.4  •  ${t("terbaru", "latest")}" to t(
+                "• Animasi: tampilan muncul bertahap, logo berdenyut halus\n• Pengumuman bisa berupa teks berjalan\n• Animasi bisa dimatikan dari server (dan otomatis mati jika animasi sistem dimatikan)",
+                "• Animations: staggered entrance and a gently pulsing logo\n• Announcements can be a scrolling ticker\n• Animations can be switched off from the server (and are off when system animations are off)"
+            ),
+            "v1.3" to t(
                 "• Aplikasi sekarang online: tampilan bisa diperbarui dari server\n• Banner pengumuman dan pesan update\n• Logo dan tema warna bisa diganti dari server\n• Pengaturan tersimpan, tetap jalan saat offline",
                 "• The app is now online: its look can be updated from the server\n• Announcement banner and update notice\n• Logo and color theme can be changed from the server\n• Settings are cached, so it still works offline"
             ),
@@ -607,74 +678,22 @@ class MainActivity : ComponentActivity() {
             .show()
     }
 
-    // ---------- Animations ----------
-    private fun runEntranceAnimation() {
-        val children = mutableListOf<View>()
-        for (i in 0 until container.childCount) {
-            children.add(container.getChildAt(i))
-        }
-        children.forEachIndexed { index, view ->
-            view.alpha = 0f
-            view.translationY = dp(28).toFloat()
-            view.animate()
-                .alpha(1f)
-                .translationY(0f)
-                .setStartDelay((index * 45L).coerceAtMost(600L))
-                .setDuration(420)
-                .setInterpolator(DecelerateInterpolator(1.4f))
-                .start()
-        }
-    }
-
-    private fun startContinuousAnimations() {
-        // Subtle pulse on logo
-        logoView?.let { logo ->
-            pulseAnimator?.cancel()
-            pulseAnimator = ValueAnimator.ofFloat(1f, 1.045f, 1f).apply {
-                duration = 2400
-                repeatCount = ValueAnimator.INFINITE
-                interpolator = AccelerateDecelerateInterpolator()
-                addUpdateListener {
-                    val s = it.animatedValue as Float
-                    logo.scaleX = s
-                    logo.scaleY = s
-                }
-                start()
-            }
-        }
-
-        // Soft glow pulse on primary import button
-        primaryBtn?.let { btn ->
-            glowAnimator?.cancel()
-            glowAnimator = ValueAnimator.ofFloat(0.92f, 1.0f, 0.92f).apply {
-                duration = 2800
-                repeatCount = ValueAnimator.INFINITE
-                interpolator = AccelerateDecelerateInterpolator()
-                addUpdateListener {
-                    btn.alpha = it.animatedValue as Float
-                }
-                start()
-            }
-        }
-    }
-
     // ---------- Screen ----------
     private fun buildUi() {
         window.statusBarColor = C_BG
         window.navigationBarColor = C_BG
         coachHint = null
-        logoView = null
-        primaryBtn = null
+        anims.forEach { it.cancel() }
+        anims.clear()
 
         val scroll = ScrollView(this).apply {
             setBackgroundColor(C_BG)
             isVerticalScrollBarEnabled = false
             clipToPadding = false
-            overScrollMode = View.OVER_SCROLL_NEVER
         }
         container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(14), dp(16), dp(36))
+            setPadding(dp(16), dp(16), dp(16), dp(32))
         }
         scroll.addView(container)
         scroll.setOnApplyWindowInsetsListener { v, insets ->
@@ -683,69 +702,60 @@ class MainActivity : ComponentActivity() {
         }
         setContentView(scroll)
 
-        // ===== HEADER =====
+        // Header
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(16), dp(18), dp(18))
+            setPadding(dp(20), dp(18), dp(20), dp(20))
             background = GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
                 intArrayOf(C_HEAD1, C_HEAD2)
             ).apply {
-                cornerRadius = dp(22).toFloat()
-                setStroke(dp(1), mix(C_ACCENT, C_STROKE, 0.25f))
+                cornerRadius = dp(24).toFloat()
+                setStroke(dp(1), C_STROKE)
             }
         }
-        container.addView(header, lp(bottom = 12))
+        container.addView(header, lp(bottom = 14))
 
-        // Top row: version + language
         val topRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
         topRow.addView(
-            chip("v$APP_VERSION  •  LIVE", C_ACCENT_DIM, C_ACCENT),
+            chip("V$APP_VERSION  •  ONLINE", C_ACCENT_DIM, C_ACCENT),
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         )
         topRow.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
         topRow.addView(langToggle())
         header.addView(topRow, lp())
 
-        // Brand row
         val brandRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val logo = makeLogo(62)
-        logoView = logo
-        brandRow.addView(logo)
-
+        brandRow.clipChildren = false
+        val logoView = makeLogo(64)
+        brandRow.addView(logoView)
+        if (animationsOn()) startPulse(logoView)
         val brandText = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val titleText = cfg?.optString("title", "")?.takeIf { it.isNotBlank() } ?: "RXNYZ SAVE EDITOR"
         val subtitleText = cfgText("subtitle").ifBlank {
-            t("Premium Save Editor • eFootball Liga Utama 73", "Premium Save Editor • eFootball Liga Utama 73")
+            t("Editor save untuk eFootball Liga Utama 73", "Save editor for eFootball Liga Utama 73")
         }
-        brandText.addView(tv(titleText, 20f, C_TEXT, "sans-serif-black"), lp())
-        brandText.addView(tv(subtitleText, 12f, C_MUTED), lp(top = 3))
+        brandText.addView(tv(titleText, 21f, C_TEXT, "sans-serif-black"), lp())
+        brandText.addView(tv(subtitleText, 12f, C_MUTED), lp(top = 4))
         brandRow.addView(brandText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        header.addView(brandRow, lp(top = 16, bottom = 16))
-
-        // Primary action
-        val importBtn = button(
-            t("📂  Import Save (.imlsave)", "📂  Import Save (.imlsave)"),
-            C_ACCENT, C_ON_ACCENT, 0
-        ) { openSave.launch(arrayOf("*/*")) }
-        primaryBtn = importBtn
-        header.addView(importBtn, lp())
+        header.addView(brandRow, lp(top = 18, bottom = 18))
 
         header.addView(
-            button(
-                t("📋  Changelog", "📋  Changelog"),
-                C_FIELD, C_TEXT, C_FIELD_STROKE
-            ) { showChangelog() },
-            lp(top = 8)
+            button("📂  Import Save (.imlsave)", C_ACCENT, C_ON_ACCENT, 0) { openSave.launch(arrayOf("*/*")) },
+            lp()
+        )
+        header.addView(
+            button("📋  Changelog", C_FIELD, C_TEXT, C_FIELD_STROKE) { showChangelog() },
+            lp(top = 10)
         )
 
-        // Update notice
+        // Update notice (only a message: the app keeps working)
         if (outdated()) {
             val url = updateUrl()
             val card = LinearLayout(this).apply {
@@ -754,7 +764,7 @@ class MainActivity : ComponentActivity() {
                 background = shape(C_ERR_DIM, 16, C_ERR, 1)
             }
             card.addView(
-                tv("⬆  " + t("Versi baru diperlukan", "New version required"), 14f, C_ERR, "sans-serif-medium"),
+                tv("⬆️  " + t("Versi baru diperlukan", "New version required"), 14f, C_ERR, "sans-serif-medium"),
                 lp()
             )
             card.addView(tv(updateMessage(), 12f, C_TEXT), lp(top = 6))
@@ -764,49 +774,49 @@ class MainActivity : ComponentActivity() {
                     lp(top = 12)
                 )
             }
-            container.addView(card, lp(bottom = 12))
+            container.addView(card, lp(bottom = 14))
         }
 
-        // Announcement banner
+        // Announcement banner from the server
         val bannerText = cfgText("banner")
         if (bannerText.isNotBlank()) {
             val banner = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(dp(16), dp(13), dp(16), dp(13))
+                setPadding(dp(16), dp(14), dp(16), dp(14))
                 background = shape(C_ACCENT_DIM, 16, C_ACCENT, 1)
             }
-            banner.addView(tv("📢  $bannerText", 13f, C_ACCENT), lp())
-            container.addView(banner, lp(bottom = 12))
+            if (animationsOn() && bannerScroll()) {
+                banner.addView(makeTicker("📢  $bannerText"), lp())
+            } else {
+                banner.addView(tv("📢  $bannerText", 13f, C_ACCENT), lp())
+            }
+            container.addView(banner, lp(bottom = 14))
         }
 
         // Club / status card
-        val clubCard = newCard(withAccent = true, accentColor = C_ACCENT)
-        clubHeader = tv("", 20f, C_TEXT, "sans-serif-medium")
+        val clubCard = newCard()
+        clubHeader = tv("", 21f, C_TEXT, "sans-serif-medium")
         clubMeta = tv("", 13f, C_MUTED)
         status = chip("", C_FIELD, C_MUTED)
         clubCard.addView(clubHeader, lp())
-        clubCard.addView(clubMeta, lp(top = 3))
-        clubCard.addView(status, lp(top = 12, width = ViewGroup.LayoutParams.WRAP_CONTENT))
+        clubCard.addView(clubMeta, lp(top = 4))
+        clubCard.addView(status, lp(top = 14, width = ViewGroup.LayoutParams.WRAP_CONTENT))
 
-        // Finance
         addSection(t("💰  KEUANGAN KLUB", "💰  CLUB FINANCE"), C_ACCENT)
         addField(t("Total budget transfer (€M)", "Total transfer budget (€M)"), "club_budget")
         addField(t("Batas gaji mingguan (€K)", "Weekly wage cap (€K)"), "wage_cap")
         addField(t("Payroll mingguan (€K)", "Weekly payroll (€K)"), "payroll")
         addField(t("Dana dialokasikan ke gaji (€K)", "Funds allocated to wages (€K)"), "wage_alloc")
 
-        // Revenue
         addSection(t("📈  PENDAPATAN TERCATAT (€M)", "📈  RECORDED REVENUE (€M)"), C_OK)
         addField(t("Pendapatan TV", "TV revenue"), "rev_tv")
         addField(t("Tiket matchday (total)", "Matchday tickets (total)"), "rev_matchday")
         addField(t("Sponsor", "Sponsorship"), "rev_sponsor")
         addField(t("Bonus kompetisi Eropa", "European competition bonus"), "rev_europe")
 
-        // Operations
         addSection(t("🏢  OPERASIONAL", "🏢  OPERATIONS"), C_BLUE)
         addField(t("Biaya operasional bulanan (€M)", "Monthly operating costs (€M)"), "ops")
 
-        // Coach
         if (showCoachCard()) {
             addSection(t("👔  PELATIH", "👔  COACH"), C_PURPLE)
             val hint = tv("", 12f, C_MUTED_DIM)
@@ -822,24 +832,20 @@ class MainActivity : ComponentActivity() {
                     t("⚡  Set Maksimal (semua 99 + dompet 2 miliar)", "⚡  Set Max (all 99 + 2 billion wallet)"),
                     C_FIELD, C_PURPLE, C_FIELD_STROKE
                 ) { maxCoach() },
-                lp(top = 14)
+                lp(top = 16)
             )
         }
 
         // Actions
         container.addView(
-            button(
-                t("👁  Preview Perubahan", "👁  Preview Changes"),
-                C_CARD, C_TEXT, C_FIELD_STROKE
-            ) { preview() },
-            lp(top = 6, bottom = 8)
+            button(t("👁  Preview Perubahan", "👁  Preview Changes"), C_CARD, C_TEXT, C_FIELD_STROKE) { preview() },
+            lp(top = 4, bottom = 10)
         )
         container.addView(
-            button(
-                t("💾  Export Save Baru (.imlsave)", "💾  Export New Save (.imlsave)"),
-                C_OK, C_ON_OK, 0
-            ) { exportSave.launch(exportName()) },
-            lp(bottom = 14)
+            button(t("💾  Export Save Baru (.imlsave)", "💾  Export New Save (.imlsave)"), C_OK, C_ON_OK, 0) {
+                exportSave.launch(exportName())
+            },
+            lp(bottom = 16)
         )
 
         // Notes
@@ -866,7 +872,7 @@ class MainActivity : ComponentActivity() {
                 ),
                 12f, C_MUTED
             ),
-            lp(top = 7)
+            lp(top = 8)
         )
         note.addView(
             tv(
@@ -876,23 +882,27 @@ class MainActivity : ComponentActivity() {
                 ),
                 12f, C_MUTED
             ),
-            lp(top = 7)
+            lp(top = 8)
         )
-        container.addView(note, lp(bottom = 16))
+        container.addView(note, lp(bottom = 18))
 
-        val footer = tv("RXNYZ Save Editor  •  v$APP_VERSION", 11f, C_MUTED_DIM)
+        val footer = tv("RXNYZ Save Editor • v$APP_VERSION", 11f, C_MUTED_DIM)
         footer.gravity = Gravity.CENTER
         container.addView(footer, lp())
 
         refreshState()
-        runEntranceAnimation()
-        startContinuousAnimations()
+
+        if (!entranceDone) {
+            entranceDone = true
+            if (animationsOn()) animateEntrance()
+        }
     }
 
+    // Re-applies everything that depends on app state / language.
     private fun refreshState() {
         if (hasSave) {
             clubHeader.text = teamName
-            clubMeta.text = t("Musim $season  •  Matchday $round", "Season $season  •  Matchday $round")
+            clubMeta.text = t("Musim $season • Matchday $round", "Season $season • Matchday $round")
         } else {
             clubHeader.text = t("Belum ada save dibuka", "No save loaded")
             clubMeta.text = t("Import file save untuk mulai mengedit.", "Import a save file to start editing.")
@@ -903,8 +913,8 @@ class MainActivity : ComponentActivity() {
         when (statusKey) {
             "loaded" -> {
                 msg = t(
-                    "Save terbaca  •  Klub ID $teamId  •  Kompetisi $compId  •  $loadedKb KB",
-                    "Save loaded  •  Club ID $teamId  •  Competition $compId  •  $loadedKb KB"
+                    "Save terbaca • Klub ID $teamId • Kompetisi $compId • $loadedKb KB",
+                    "Save loaded • Club ID $teamId • Competition $compId • $loadedKb KB"
                 )
                 kind = 1
             }
@@ -913,7 +923,7 @@ class MainActivity : ComponentActivity() {
                 kind = 2
             }
             "export_ok" -> {
-                msg = t("Export selesai  •  $statusArg", "Export done  •  $statusArg")
+                msg = t("Export selesai • $statusArg", "Export done • $statusArg")
                 kind = 1
             }
             "export_fail" -> {
@@ -930,8 +940,8 @@ class MainActivity : ComponentActivity() {
         coachHint?.text = when {
             !hasSave -> t("Import save untuk mengedit data pelatih.", "Import a save to edit the coach.")
             hasCoach -> t(
-                "Atribut 0–99  •  Dompet di atas 2.147.483.647 bisa tampil aneh di game, tes pakai salinan",
-                "Attributes 0–99  •  A wallet above 2,147,483,647 may display oddly in-game, test on a copy"
+                "Atribut 0–99 • Dompet di atas 2.147.483.647 bisa tampil aneh di game, tes pakai salinan",
+                "Attributes 0–99 • A wallet above 2,147,483,647 may display oddly in-game, test on a copy"
             )
             else -> t("Data pelatih tidak ditemukan di save ini.", "No coach data found in this save.")
         }
@@ -941,14 +951,14 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun addSection(title: String, accent: Int) {
-        currentCard = newCard(withAccent = true, accentColor = accent)
+        currentCard = newCard()
         val head = tv(title, 13f, accent, "sans-serif-medium")
-        head.letterSpacing = 0.08f
+        head.letterSpacing = 0.1f
         currentCard.addView(head, lp(bottom = 2))
     }
 
     private fun addField(caption: String, key: String) {
-        currentCard.addView(tv(caption, 12f, C_MUTED, "sans-serif-medium"), lp(top = 13, bottom = 5))
+        currentCard.addView(tv(caption, 12f, C_MUTED, "sans-serif-medium"), lp(top = 14, bottom = 6))
         val edit = EditText(this).apply {
             setSingleLine(true)
             inputType = android.text.InputType.TYPE_CLASS_NUMBER or
@@ -957,9 +967,9 @@ class MainActivity : ComponentActivity() {
             setTextColor(C_TEXT)
             setHintTextColor(C_MUTED_DIM)
             hint = t("Masukkan nilai", "Enter a value")
-            textSize = 16f
+            textSize = 17f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setPadding(dp(14), dp(13), dp(14), dp(13))
+            setPadding(dp(14), dp(12), dp(14), dp(12))
             background = shape(C_FIELD, 12, C_FIELD_STROKE, 1)
             setOnFocusChangeListener { _, hasFocus ->
                 background = if (hasFocus) shape(C_FIELD, 12, C_ACCENT, 2)
@@ -973,17 +983,18 @@ class MainActivity : ComponentActivity() {
     private fun setEditorEnabled(enabled: Boolean) {
         fields.values.forEach {
             it.isEnabled = enabled
-            it.alpha = if (enabled) 1f else 0.42f
+            it.alpha = if (enabled) 1f else 0.45f
         }
     }
 
     private fun setCoachEnabled(enabled: Boolean) {
         COACH_KEYS.forEach {
             fields[it]?.isEnabled = enabled
-            fields[it]?.alpha = if (enabled) 1f else 0.42f
+            fields[it]?.alpha = if (enabled) 1f else 0.45f
         }
     }
 
+    // True when the coach card is on screen (the server can hide it).
     private fun coachUi(): Boolean = fields.containsKey("coach_wallet")
 
     private fun maxCoach() {
@@ -1002,6 +1013,7 @@ class MainActivity : ComponentActivity() {
         fields["coach_management"]?.setText("99")
     }
 
+    // Fills empty coach fields from the loaded save (used when the coach card reappears after a config change).
     private fun fillCoachFields() {
         val co = coach ?: return
         val attrs = co.optJSONObject("attributes")
@@ -1019,6 +1031,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // Keep the original number type (int/long vs double) when writing a value back.
     private fun putNum(obj: JSONObject, key: String, value: Double) {
         if (obj.opt(key) is Double) obj.put(key, value) else obj.put(key, Math.round(value))
     }
@@ -1151,7 +1164,7 @@ class MainActivity : ComponentActivity() {
                 "Negotiation: ${read("coach_negotiation")}",
                 "Youth: ${read("coach_youth")}",
                 "Management: ${read("coach_management")}"
-            ) else emptyList()
+            ) else emptyList<String>()
             val warn = if (withCoach && read("coach_wallet") > INT_LIMIT)
                 "\n\n" + t(
                     "⚠ Dompet pelatih di atas 2.147.483.647. Tes dulu di game pakai salinan save.",
@@ -1189,6 +1202,7 @@ class MainActivity : ComponentActivity() {
                 t("Nilai keuangan tidak boleh negatif.", "Finance values must not be negative.")
             }
 
+            // If the server hides the coach card, the coach data is left untouched.
             val co = if (coachUi()) coach else null
             if (co != null) {
                 val attrs = co.optJSONObject("attributes")
@@ -1254,6 +1268,8 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // Preserve ledger rows and their metadata; store the chosen total in the first
+    // matching row and zero the other rows. This edits recorded entries only.
     private fun setLedgerTotal(arr: JSONArray, kind: String, total: Double) {
         var first = -1
         for (i in 0 until arr.length()) {
