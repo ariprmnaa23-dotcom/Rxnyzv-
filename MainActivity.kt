@@ -39,7 +39,7 @@ import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 import kotlin.math.max
 
-private const val APP_VERSION = "1.5"
+private const val APP_VERSION = "1.5.1"
 
 // Remote config: edit config.json in the GitHub repo and every installed app picks it up.
 private const val CONFIG_URL = "https://raw.githubusercontent.com/ariprmnaa23-dotcom/Rxnyzv-/main/config.json"
@@ -377,8 +377,8 @@ class MainActivity : ComponentActivity() {
         currentCard.addView(
             tv(
                 t(
-                    "Cari pemain dari database save, lalu tambahkan ke skuad tanpa transfer di game.",
-                    "Search the save's player database and add players to your squad without an in-game transfer."
+                    "Cari pemain (nama, ID pemain, atau ID kartu) dari database save, lalu tambahkan ke skuad tanpa transfer di game.",
+                    "Search the save's player database (name, player ID or card ID) and add players to your squad without an in-game transfer."
                 ),
                 12f, C_MUTED_DIM
             ),
@@ -389,7 +389,7 @@ class MainActivity : ComponentActivity() {
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             setTextColor(C_TEXT)
             setHintTextColor(C_MUTED_DIM)
-            hint = t("Cari nama pemain (min. 2 huruf)", "Search player name (min. 2 letters)")
+            hint = t("Cari nama atau ID pemain (min. 2 karakter)", "Search player name or ID (min. 2 characters)")
             textSize = 16f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             setPadding(dp(14), dp(12), dp(14), dp(12))
@@ -441,15 +441,25 @@ class MainActivity : ComponentActivity() {
         if (q.length < 2) {
             note(
                 t(
-                    "Ketik minimal 2 huruf nama pemain. Database: ${idx.size} pemain.",
-                    "Type at least 2 letters of a player name. Database: ${idx.size} players."
+                    "Ketik minimal 2 karakter: nama, ID pemain, atau ID kartu. Database: ${idx.size} pemain.",
+                    "Type at least 2 characters: a name, player ID or card ID. Database: ${idx.size} players."
                 )
             )
             return
         }
         val queued = pending.map { it.rec.card }.toSet()
-        val found = idx.filter { it.norm.contains(q) && it.card !in queued }
-            .sortedByDescending { it.ovr }
+        val numeric = q.all { it.isDigit() }
+        val found = idx.filter { r ->
+            r.card !in queued && if (numeric) {
+                r.pid.startsWith(q) || (q.length >= 4 && r.card.toString().contains(q))
+            } else {
+                r.norm.contains(q)
+            }
+        }
+            .sortedWith(
+                compareByDescending<PRec> { numeric && (it.pid == q || it.card.toString() == q) }
+                    .thenByDescending { it.ovr }
+            )
             .take(20)
         if (found.isEmpty()) {
             note(t("Tidak ada pemain yang cocok.", "No matching players."))
@@ -474,6 +484,7 @@ class MainActivity : ComponentActivity() {
             tv("${r.pos} • OVR ${r.ovr} • ${r.clubName} • €${money(r.value)}M", 11f, C_MUTED),
             lp(top = 2)
         )
+        row.addView(tv("ID ${r.pid}  •  Card ${r.card}", 10f, C_MUTED_DIM), lp(top = 2))
         return row
     }
 
@@ -1102,7 +1113,11 @@ class MainActivity : ComponentActivity() {
             if (sb.isNotEmpty()) return sb.toString()
         }
         return listOf(
-            "v1.5  •  ${t("terbaru", "latest")}" to t(
+            "v1.5.1  •  ${t("terbaru", "latest")}" to t(
+                "• Tambah Pemain: bisa cari pakai ID pemain atau ID kartu, selain nama\n• ID pemain dan ID kartu ditampilkan di hasil pencarian",
+                "• Add Player: search by player ID or card ID as well as by name\n• Player ID and card ID are shown in the search results"
+            ),
+            "v1.5" to t(
                 "• Tambah Pemain: cari pemain mana pun dari database save dan masukkan ke skuad tanpa transfer di game\n• Pilihan gratis atau bayar harga pasar dari budget transfer\n• Nomor jersey bisa dipilih atau otomatis\n• Antrian pemain, diterapkan saat Export",
                 "• Add Player: search any player in the save's database and add them to your squad without an in-game transfer\n• Free, or pay the market price from the transfer budget\n• Pick a shirt number or let it be automatic\n• Player queue, applied on Export"
             ),
