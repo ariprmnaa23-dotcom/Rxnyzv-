@@ -39,7 +39,7 @@ import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 import kotlin.math.max
 
-private const val APP_VERSION = "1.5.1"
+private const val APP_VERSION = "1.6"
 
 // Remote config: edit config.json in the GitHub repo and every installed app picks it up.
 private const val CONFIG_URL = "https://raw.githubusercontent.com/ariprmnaa23-dotcom/Rxnyzv-/main/config.json"
@@ -152,7 +152,7 @@ private fun applyTheme(theme: JSONObject?) {
 // Largest integer a double (and JSON in JS) represents exactly.
 private const val MAX_WALLET = 9007199254740991.0
 private const val INT_LIMIT = 2147483647.0
-private val COACH_KEYS = listOf("coach_wallet", "coach_coaching", "coach_negotiation", "coach_youth", "coach_management")
+private val COACH_KEYS = listOf("coach_name", "coach_wallet", "coach_coaching", "coach_negotiation", "coach_youth", "coach_management")
 
 class MainActivity : ComponentActivity() {
     private var rootJson: JSONObject? = null
@@ -1113,7 +1113,11 @@ class MainActivity : ComponentActivity() {
             if (sb.isNotEmpty()) return sb.toString()
         }
         return listOf(
-            "v1.5.1  •  ${t("terbaru", "latest")}" to t(
+            "v1.6  •  ${t("terbaru", "latest")}" to t(
+                "• Editor pelatih: nama manager bisa diganti",
+                "• Coach editor: the manager name can be changed"
+            ),
+            "v1.5.1" to t(
                 "• Tambah Pemain: bisa cari pakai ID pemain atau ID kartu, selain nama\n• ID pemain dan ID kartu ditampilkan di hasil pencarian",
                 "• Add Player: search by player ID or card ID as well as by name\n• Player ID and card ID are shown in the search results"
             ),
@@ -1299,6 +1303,7 @@ class MainActivity : ComponentActivity() {
             val hint = tv("", 12f, C_MUTED_DIM)
             coachHint = hint
             currentCard.addView(hint, lp(top = 4))
+            addTextField(t("Nama manager", "Manager name"), "coach_name")
             addField(t("Dompet pelatih (€)", "Coach wallet (€)"), "coach_wallet")
             addField("Coaching (0–99)", "coach_coaching")
             addField("Negotiation (0–99)", "coach_negotiation")
@@ -1463,6 +1468,28 @@ class MainActivity : ComponentActivity() {
         currentCard.addView(edit, lp())
     }
 
+    private fun addTextField(caption: String, key: String) {
+        currentCard.addView(tv(caption, 12f, C_MUTED, "sans-serif-medium"), lp(top = 14, bottom = 6))
+        val edit = EditText(this).apply {
+            setSingleLine(true)
+            inputType = android.text.InputType.TYPE_CLASS_TEXT
+            filters = arrayOf(android.text.InputFilter.LengthFilter(40))
+            setTextColor(C_TEXT)
+            setHintTextColor(C_MUTED_DIM)
+            hint = t("Nama manager", "Manager name")
+            textSize = 17f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = shape(C_FIELD, 12, C_FIELD_STROKE, 1)
+            setOnFocusChangeListener { _, hasFocus ->
+                background = if (hasFocus) shape(C_FIELD, 12, C_ACCENT, 2)
+                else shape(C_FIELD, 12, C_FIELD_STROKE, 1)
+            }
+        }
+        fields[key] = edit
+        currentCard.addView(edit, lp())
+    }
+
     private fun setEditorEnabled(enabled: Boolean) {
         fields.values.forEach {
             it.isEnabled = enabled
@@ -1505,6 +1532,7 @@ class MainActivity : ComponentActivity() {
             val f = fields[key] ?: return
             if (f.text.isNullOrEmpty()) put(key, v)
         }
+        fields["coach_name"]?.let { if (it.text.isNullOrEmpty()) it.setText(co.optString("name", "")) }
         if (wallet != null) fillIf("coach_wallet", wallet.optDouble("balance_eur", 0.0))
         if (attrs != null) {
             fillIf("coach_coaching", attrs.optDouble("coaching", 0.0))
@@ -1573,6 +1601,7 @@ class MainActivity : ComponentActivity() {
             coach = co
             val attrs = co?.optJSONObject("attributes")
             val wallet = co?.optJSONObject("wallet")
+            if (co != null) fields["coach_name"]?.setText(co.optString("name", ""))
             if (wallet != null) put("coach_wallet", wallet.optDouble("balance_eur", 0.0))
             if (attrs != null) {
                 put("coach_coaching", attrs.optDouble("coaching", 0.0))
@@ -1723,6 +1752,11 @@ class MainActivity : ComponentActivity() {
                     t("Atribut pelatih harus 0 sampai 99.", "Coach attributes must be between 0 and 99.")
                 }
                 names.forEachIndexed { i, n -> putNum(attrs, n, values[i]) }
+                val newName = fields["coach_name"]?.text?.toString()?.trim().orEmpty()
+                require(newName.isNotEmpty()) {
+                    t("Nama manager tidak boleh kosong.", "Manager name cannot be empty.")
+                }
+                if (newName != co.optString("name", "")) co.put("name", newName)
                 putNum(wallet, "balance_eur", walletValue)
             }
 
