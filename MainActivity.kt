@@ -39,7 +39,7 @@ import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 import kotlin.math.max
 
-private const val APP_VERSION = "1.6"
+private const val APP_VERSION = "1.6.1"
 
 // Remote config: edit config.json in the GitHub repo and every installed app picks it up.
 private const val CONFIG_URL = "https://raw.githubusercontent.com/ariprmnaa23-dotcom/Rxnyzv-/main/config.json"
@@ -468,10 +468,57 @@ class MainActivity : ComponentActivity() {
         found.forEach { box.addView(resultRow(it), lp(top = 8)) }
     }
 
+    // Card palette by overall rating: top, bottom, accent (text/stripe).
+    private fun cardPalette(ovr: Int): IntArray = when {
+        ovr >= 95 -> intArrayOf(0xFF8B5CF6.toInt(), 0xFF1E1B4B.toInt(), 0xFFF3E8FF.toInt())
+        ovr >= 90 -> intArrayOf(0xFF2A2A2E.toInt(), 0xFF0B0B0D.toInt(), 0xFFFFD66B.toInt())
+        ovr >= 85 -> intArrayOf(0xFFF2C14E.toInt(), 0xFF8A5A00.toInt(), 0xFF2B1B00.toInt())
+        ovr >= 80 -> intArrayOf(0xFFD7DCE5.toInt(), 0xFF6B7384.toInt(), 0xFF171B24.toInt())
+        else -> intArrayOf(0xFFD08A52.toInt(), 0xFF6A3C1C.toInt(), 0xFF2A1608.toInt())
+    }
+
+    // A player card drawn by the app itself from the save data (no images needed).
+    private fun playerCard(r: PRec, widthDp: Int, heightDp: Int, scale: Float = 1f): View {
+        val pal = cardPalette(r.ovr)
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(4), dp((8 * scale).toInt()), dp(4), dp(6))
+            background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(pal[0], pal[1])).apply {
+                cornerRadius = dp((10 * scale).toInt()).toFloat()
+                setStroke(dp(1), pal[2])
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(widthDp), dp(heightDp))
+        }
+        card.addView(
+            tv(r.ovr.toString(), 26f * scale, pal[2], "sans-serif-black").apply { gravity = Gravity.CENTER },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        )
+        card.addView(
+            tv(r.pos, 11f * scale, pal[2], "sans-serif-medium").apply { gravity = Gravity.CENTER },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        )
+        val bar = View(this).apply { setBackgroundColor(pal[2]); alpha = 0.55f }
+        card.addView(bar, LinearLayout.LayoutParams(dp((26 * scale).toInt()), dp(1)).apply {
+            setMargins(0, dp(4), 0, dp(4))
+        })
+        val surname = r.name.trim().substringAfterLast(' ').uppercase()
+        card.addView(
+            tv(surname, 9f * scale, pal[2], "sans-serif-medium").apply {
+                gravity = Gravity.CENTER
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        )
+        return card
+    }
+
     private fun resultRow(r: PRec): View {
         val row = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(10), dp(14), dp(10))
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(10), dp(14), dp(10))
             background = RippleDrawable(
                 ColorStateList.valueOf(0x22FFFFFF),
                 shape(C_FIELD, 12, C_FIELD_STROKE, 1),
@@ -479,12 +526,17 @@ class MainActivity : ComponentActivity() {
             )
             setOnClickListener { showAddDialog(r) }
         }
-        row.addView(tv(r.name, 15f, C_TEXT, "sans-serif-medium"), lp())
-        row.addView(
+        row.addView(playerCard(r, 58, 78))
+        val text = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        text.addView(tv(r.name, 15f, C_TEXT, "sans-serif-medium"), lp())
+        text.addView(
             tv("${r.pos} • OVR ${r.ovr} • ${r.clubName} • €${money(r.value)}M", 11f, C_MUTED),
             lp(top = 2)
         )
-        row.addView(tv("ID ${r.pid}  •  Card ${r.card}", 10f, C_MUTED_DIM), lp(top = 2))
+        text.addView(tv("ID ${r.pid}  •  Card ${r.card}", 10f, C_MUTED_DIM), lp(top = 2))
+        row.addView(text, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            setMargins(dp(12), 0, 0, 0)
+        })
         return row
     }
 
@@ -501,6 +553,15 @@ class MainActivity : ComponentActivity() {
         val paid = CheckBox(this).apply {
             text = t("Bayar €${money(r.value)}M dari budget transfer", "Pay €${money(r.value)}M from the transfer budget")
         }
+        val big = playerCard(r, 96, 132, 1.6f)
+        box.addView(big, LinearLayout.LayoutParams(dp(96), dp(132)).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            setMargins(0, dp(6), 0, dp(10))
+        })
+        box.addView(
+            tv("${r.clubName}  •  ID ${r.pid}", 11f, C_MUTED).apply { gravity = Gravity.CENTER },
+            lp(bottom = 8)
+        )
         box.addView(shirtIn)
         box.addView(paid)
         android.app.AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
@@ -546,6 +607,9 @@ class MainActivity : ComponentActivity() {
         }
         val feeStr = if (p.fee > 0) "€${money(p.fee)}M" else t("Gratis", "Free")
         val shirtStr = if (p.shirt > 0) "#${p.shirt}" else t("nomor otomatis", "auto number")
+        row.addView(playerCard(p.rec, 44, 60, 0.75f), LinearLayout.LayoutParams(dp(44), dp(60)).apply {
+            setMargins(0, 0, dp(12), 0)
+        })
         val text = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         text.addView(tv(p.rec.name, 14f, C_TEXT, "sans-serif-medium"), lp())
         text.addView(tv("$shirtStr • $feeStr", 11f, C_MUTED), lp(top = 2))
@@ -1113,7 +1177,11 @@ class MainActivity : ComponentActivity() {
             if (sb.isNotEmpty()) return sb.toString()
         }
         return listOf(
-            "v1.6  •  ${t("terbaru", "latest")}" to t(
+            "v1.6.1  •  ${t("terbaru", "latest")}" to t(
+                "• Tambah Pemain: tiap pemain tampil dengan kartu buatan app (warna sesuai OVR)\n• Kartu besar di dialog tambah pemain dan kartu kecil di antrian",
+                "• Add Player: each player shows an app-drawn card (color by OVR)\n• Large card in the add dialog and a small one in the queue"
+            ),
+            "v1.6" to t(
                 "• Editor pelatih: nama manager bisa diganti",
                 "• Coach editor: the manager name can be changed"
             ),
