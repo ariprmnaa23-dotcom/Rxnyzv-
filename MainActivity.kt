@@ -13,6 +13,8 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.net.Uri
 import android.os.Bundle
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -30,12 +32,14 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.text.SimpleDateFormat
 import java.util.Locale
+import java.util.TimeZone
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 import kotlin.math.max
 
-private const val APP_VERSION = "1.4"
+private const val APP_VERSION = "1.5"
 
 // Remote config: edit config.json in the GitHub repo and every installed app picks it up.
 private const val CONFIG_URL = "https://raw.githubusercontent.com/ariprmnaa23-dotcom/Rxnyzv-/main/config.json"
@@ -83,6 +87,7 @@ private val C_ERR = 0xFFFF7A7A.toInt()
 private val C_ERR_DIM = 0xFF3A1A1F.toInt()
 private val C_BLUE = 0xFF6EA8FF.toInt()
 private val C_PURPLE = 0xFFB794F6.toInt()
+private val C_ORANGE = 0xFFFF9F6B.toInt()
 
 // Mix of two colors: a * t + b * (1 - t)
 private fun mix(a: Int, b: Int, t: Float): Int {
@@ -264,6 +269,456 @@ class MainActivity : ComponentActivity() {
             is JSONObject -> v.optString(lang, v.optString("en", ""))
             else -> ""
         }
+    }
+
+    // ---------- Add player ----------
+    private class PRec(
+        val file: String,
+        val pid: String,
+        val name: String,
+        val norm: String,
+        val pos: String,
+        val ovr: Int,
+        val club: Int,
+        val clubName: String,
+        val value: Double,
+        val card: Long
+    )
+
+    private class Pending(val rec: PRec, val shirt: Int, val fee: Double)
+
+    private var playerIndex: List<PRec>? = null
+    private var indexGen = 0
+    private val pending = mutableListOf<Pending>()
+    private var searchText = ""
+    private var searchInput: EditText? = null
+    private var resultsBox: LinearLayout? = null
+    private var queueBox: LinearLayout? = null
+
+    private fun showAddCard(): Boolean = cfg?.optBoolean("show_add_player", true) ?: true
+
+    // Lowercase and strip accents so "vinicius" finds "Vinícius".
+    private fun norm(s: String): String =
+        java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD)
+            .replace(Regex("\\p{M}+"), "")
+            .lowercase(Locale.ROOT)
+
+    private fun money(v: Double): String = String.format(Locale.US, "%.1f", v)
+
+    // Reads the world player databases stored in the save, in the background.
+    private fun startIndexing() {
+        val root = rootJson ?: return
+        val gen = ++indexGen
+        val team = teamId.toIntOrNull() ?: -1
+        val files = HashMap<String, String>()
+        val owned = HashSet<Long>()
+        try {
+            val meta = root.getJSONObject("meta")
+            val keys = meta.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                if (k == "iml_world_v1" || k.startsWith("iml_world_lg_")) files[k] = meta.getString(k)
+            }
+            val rows = root.getJSONObject("tables").getJSONObject("gameplayers").getJSONArray("rows")
+            for (i in 0 until rows.length()) owned.add(rows.getJSONArray(i).getLong(0))
+        } catch (e: Exception) {
+            playerIndex = emptyList()
+            refreshResults()
+            return
+        }
+        playerIndex = null
+        refreshResults()
+        Thread {
+            val list: List<PRec> = try {
+                buildIndex(files, owned, team)
+            } catch (e: Exception) {
+                emptyList()
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed || gen != indexGen) return@runOnUiThread
+                playerIndex = list
+                refreshResults()
+            }
+        }.start()
+    }
+
+    private fun buildIndex(files: Map<String, String>, owned: Set<Long>, team: Int): List<PRec> {
+        val byCard = HashMap<Long, PRec>()
+        for ((file, text) in files) {
+            val d = try {
+                JSONObject(text)
+            } catch (e: Exception) {
+                continue
+            }
+            val players = d.optJSONObject("players") ?: continue
+            val clubs = d.optJSONObject("clubs")
+            val keys = players.keys()
+            while (keys.hasNext()) {
+                val pid = keys.next()
+                val rec = players.optJSONObject(pid) ?: continue
+                val card = rec.optLong("card", 0L)
+                if (card == 0L || owned.contains(card)) continue
+                val clubId = rec.optInt("club", 0)
+                if (clubId == team) continue
+                val name = rec.optString("name", "")
+                if (name.isBlank()) continue
+                val clubName = clubs?.optJSONObject(clubId.toString())?.optString("name", "") ?: ""
+                byCard[card] = PRec(
+                    file, pid, name, norm(name), rec.optString("pos", ""), rec.optInt("ovr", 0),
+                    clubId, clubName.ifBlank { "#$clubId" }, rec.optDouble("value", 0.0), card
+                )
+            }
+        }
+        return byCard.values.toList()
+    }
+
+    private fun buildAddCard() {
+        addSection(t("➕  TAMBAH PEMAIN", "➕  ADD PLAYER"), C_ORANGE)
+        currentCard.addView(
+            tv(
+                t(
+                    "Cari pemain dari database save, lalu tambahkan ke skuad tanpa transfer di game.",
+                    "Search the save's player database and add players to your squad without an in-game transfer."
+                ),
+                12f, C_MUTED_DIM
+            ),
+            lp(top = 4)
+        )
+        val input = EditText(this).apply {
+            setSingleLine(true)
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            setTextColor(C_TEXT)
+            setHintTextColor(C_MUTED_DIM)
+            hint = t("Cari nama pemain (min. 2 huruf)", "Search player name (min. 2 letters)")
+            textSize = 16f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = shape(C_FIELD, 12, C_FIELD_STROKE, 1)
+            setText(searchText)
+            setOnFocusChangeListener { _, hasFocus ->
+                background = if (hasFocus) shape(C_FIELD, 12, C_ACCENT, 2)
+                else shape(C_FIELD, 12, C_FIELD_STROKE, 1)
+            }
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) {}
+                override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) {}
+                override fun afterTextChanged(s: Editable?) {
+                    searchText = s?.toString() ?: ""
+                    refreshResults()
+                }
+            })
+        }
+        searchInput = input
+        currentCard.addView(input, lp(top = 12))
+
+        val res = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        resultsBox = res
+        currentCard.addView(res, lp(top = 4))
+
+        currentCard.addView(
+            tv(t("ANTRIAN (ditambahkan saat export)", "QUEUE (added on export)"), 11f, C_MUTED, "sans-serif-medium"),
+            lp(top = 16)
+        )
+        val q = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        queueBox = q
+        currentCard.addView(q, lp(top = 4))
+    }
+
+    private fun refreshResults() {
+        val box = resultsBox ?: return
+        box.removeAllViews()
+        fun note(msg: String) = box.addView(tv(msg, 12f, C_MUTED_DIM), lp(top = 8))
+        if (!hasSave) {
+            note(t("Import save dulu untuk mencari pemain.", "Import a save first to search players."))
+            return
+        }
+        val idx = playerIndex
+        if (idx == null) {
+            note(t("Memuat database pemain…", "Loading player database…"))
+            return
+        }
+        val q = norm(searchText.trim())
+        if (q.length < 2) {
+            note(
+                t(
+                    "Ketik minimal 2 huruf nama pemain. Database: ${idx.size} pemain.",
+                    "Type at least 2 letters of a player name. Database: ${idx.size} players."
+                )
+            )
+            return
+        }
+        val queued = pending.map { it.rec.card }.toSet()
+        val found = idx.filter { it.norm.contains(q) && it.card !in queued }
+            .sortedByDescending { it.ovr }
+            .take(20)
+        if (found.isEmpty()) {
+            note(t("Tidak ada pemain yang cocok.", "No matching players."))
+            return
+        }
+        found.forEach { box.addView(resultRow(it), lp(top = 8)) }
+    }
+
+    private fun resultRow(r: PRec): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            background = RippleDrawable(
+                ColorStateList.valueOf(0x22FFFFFF),
+                shape(C_FIELD, 12, C_FIELD_STROKE, 1),
+                null
+            )
+            setOnClickListener { showAddDialog(r) }
+        }
+        row.addView(tv(r.name, 15f, C_TEXT, "sans-serif-medium"), lp())
+        row.addView(
+            tv("${r.pos} • OVR ${r.ovr} • ${r.clubName} • €${money(r.value)}M", 11f, C_MUTED),
+            lp(top = 2)
+        )
+        return row
+    }
+
+    private fun showAddDialog(r: PRec) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(22), dp(8), dp(22), 0)
+        }
+        val shirtIn = EditText(this).apply {
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+            setSingleLine(true)
+            hint = t("Nomor jersey 1–99 (kosong = otomatis)", "Shirt number 1–99 (empty = auto)")
+        }
+        val paid = CheckBox(this).apply {
+            text = t("Bayar €${money(r.value)}M dari budget transfer", "Pay €${money(r.value)}M from the transfer budget")
+        }
+        box.addView(shirtIn)
+        box.addView(paid)
+        android.app.AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle("${r.name}  •  ${r.pos} ${r.ovr}")
+            .setView(box)
+            .setPositiveButton(t("Tambah", "Add")) { _, _ ->
+                val shirt = shirtIn.text.toString().trim().toIntOrNull() ?: 0
+                when {
+                    shirtIn.text.isNotBlank() && shirt !in 1..99 ->
+                        Toast.makeText(this, t("Nomor jersey harus 1–99", "Shirt number must be 1–99"), Toast.LENGTH_SHORT).show()
+                    shirt > 0 && pending.any { it.shirt == shirt } ->
+                        Toast.makeText(this, t("Nomor itu sudah dipakai di antrian", "That number is already used in the queue"), Toast.LENGTH_SHORT).show()
+                    pending.any { it.rec.card == r.card } ->
+                        Toast.makeText(this, t("Pemain sudah ada di antrian", "Player is already queued"), Toast.LENGTH_SHORT).show()
+                    else -> {
+                        pending.add(Pending(r, shirt, if (paid.isChecked) r.value else 0.0))
+                        refreshQueue()
+                        refreshResults()
+                        Toast.makeText(this, t("Masuk antrian. Tekan Export untuk menyimpan.", "Queued. Press Export to save."), Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            .setNegativeButton(t("Batal", "Cancel"), null)
+            .show()
+    }
+
+    private fun refreshQueue() {
+        val box = queueBox ?: return
+        box.removeAllViews()
+        if (pending.isEmpty()) {
+            box.addView(tv(t("Belum ada pemain di antrian.", "No players queued."), 12f, C_MUTED_DIM), lp(top = 4))
+            return
+        }
+        pending.forEachIndexed { i, p -> box.addView(queueRow(i, p), lp(top = 6)) }
+    }
+
+    private fun queueRow(i: Int, p: Pending): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(8), dp(8), dp(8))
+            background = shape(C_FIELD, 12, C_ACCENT, 1)
+        }
+        val feeStr = if (p.fee > 0) "€${money(p.fee)}M" else t("Gratis", "Free")
+        val shirtStr = if (p.shirt > 0) "#${p.shirt}" else t("nomor otomatis", "auto number")
+        val text = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        text.addView(tv(p.rec.name, 14f, C_TEXT, "sans-serif-medium"), lp())
+        text.addView(tv("$shirtStr • $feeStr", 11f, C_MUTED), lp(top = 2))
+        row.addView(text, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val x = tv("✕", 18f, C_ERR).apply {
+            setPadding(dp(14), dp(6), dp(14), dp(6))
+            setOnClickListener {
+                pending.removeAt(i)
+                refreshQueue()
+                refreshResults()
+            }
+        }
+        row.addView(x)
+        return row
+    }
+
+    private fun addInfo(): String {
+        if (pending.isEmpty()) return ""
+        val sb = StringBuilder("\n\n" + t("Pemain baru:", "New players:"))
+        pending.forEach {
+            val shirtStr = if (it.shirt > 0) "#${it.shirt}" else "auto"
+            val feeStr = if (it.fee > 0) "€${money(it.fee)}M" else t("gratis", "free")
+            sb.append("\n• ${it.rec.name} ($shirtStr) • $feeStr")
+        }
+        val fees = pending.sumOf { it.fee }
+        if (fees > 0) {
+            sb.append("\n" + t("Total €${money(fees)}M dipotong dari budget transfer.", "Total €${money(fees)}M is taken from the transfer budget."))
+        }
+        return sb.toString()
+    }
+
+    // Writes the queued players into the save: a cloned game-player row, a squad slot,
+    // the world database record and the market log (same places a normal transfer writes).
+    private fun applyAdds(root: JSONObject, adds: List<Pending>, ledgerArr: JSONArray): Int {
+        val summary = root.getJSONObject("summary")
+        val date = summary.optString("date")
+        val season = summary.optInt("season", 1)
+        val round = summary.optInt("round", 0)
+        val team = teamId.toInt()
+        val meta = root.getJSONObject("meta")
+        val tables = root.getJSONObject("tables")
+        val gpTable = tables.getJSONObject("gameplayers")
+        val cols = gpTable.getJSONArray("cols")
+        require(cols.length() >= 5 && cols.getString(0) == "id" && cols.getString(1) == "serial" && cols.getString(2) == "json") {
+            t("Format tabel pemain tidak dikenali.", "Unrecognized player table format.")
+        }
+        val rows = gpTable.getJSONArray("rows")
+        val squadRow = tables.getJSONObject("squads").getJSONArray("rows").getJSONArray(0)
+        val squad = JSONObject(squadRow.getString(1))
+        val plist = squad.getJSONObject("squad_data").getJSONArray("player_list")
+
+        val owned = HashSet<Long>()
+        var maxSerial = 0L
+        for (i in 0 until rows.length()) {
+            val r = rows.getJSONArray(i)
+            owned.add(r.getLong(0))
+            maxSerial = max(maxSerial, r.getLong(1))
+        }
+        val used = HashSet<Int>()
+        for (i in 0 until plist.length()) used.add(plist.getJSONObject(i).optInt("uniform_number", 0))
+
+        val v1 = JSONObject(meta.getString("iml_world_v1"))
+        val v1p = v1.getJSONObject("players")
+        val v1c = v1.optJSONObject("clubs")
+
+        // Owned players that can be cloned as a template.
+        val worldByCard = HashMap<Long, JSONObject>()
+        val wk = v1p.keys()
+        while (wk.hasNext()) {
+            val rec = v1p.optJSONObject(wk.next()) ?: continue
+            val c = rec.optLong("card", 0L)
+            if (c != 0L) worldByCard[c] = rec
+        }
+        class Tmpl(val json: String, val w: JSONObject?, val overall: Int)
+        val tmpls = ArrayList<Tmpl>()
+        val natMap = HashMap<String, Int>()
+        for (i in 0 until rows.length()) {
+            val r = rows.getJSONArray(i)
+            val js = r.getString(2)
+            val pj = JSONObject(js)
+            val w = worldByCard[r.getLong(0)]
+            tmpls.add(Tmpl(js, w, pj.optInt("_overall", 0)))
+            val nat = w?.optString("nat", "") ?: ""
+            if (nat.isNotBlank() && pj.has("_nation_id")) natMap[nat] = pj.optInt("_nation_id")
+        }
+        require(tmpls.isNotEmpty()) { t("Tidak ada pemain acuan di skuad.", "No reference player in the squad.") }
+
+        val fileObjs = LinkedHashMap<String, JSONObject>()
+        val mk = JSONObject(meta.getString("iml_market_v1"))
+        val signed = mk.optJSONArray("signed") ?: JSONArray().also { mk.put("signed", it) }
+        val nowIso = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }.format(java.util.Date()) + "+00:00"
+        var added = 0
+
+        for (a in adds) {
+            val fileObj = fileObjs.getOrPut(a.rec.file) {
+                if (a.rec.file == "iml_world_v1") v1 else JSONObject(meta.getString(a.rec.file))
+            }
+            val players = fileObj.optJSONObject("players") ?: continue
+            val rec = players.optJSONObject(a.rec.pid) ?: continue
+            val card = rec.optLong("card", 0L)
+            if (card == 0L || owned.contains(card)) continue
+            val shirt = if (a.shirt in 1..99 && a.shirt !in used) {
+                a.shirt
+            } else {
+                ((24..99).firstOrNull { it !in used }) ?: continue
+            }
+            val serial = ++maxSerial
+
+            // Template: same position, then same group, then highest overall.
+            val tm = tmpls.maxByOrNull { tpl ->
+                val w = tpl.w
+                val pm = when {
+                    w != null && w.optString("pos") == rec.optString("pos") -> 2
+                    w != null && w.optString("grp") == rec.optString("grp") -> 1
+                    else -> 0
+                }
+                pm * 1000 + tpl.overall
+            }!!
+            val nj = JSONObject(tm.json)
+            nj.put("gameplayer_id", JSONObject().put("id", card).put("serial", serial))
+            nj.put("uniform_number", shirt)
+            val ovr = rec.optInt("ovr", 0)
+            if (ovr > 0) nj.put("_overall", ovr)
+            if (a.rec.file.startsWith("iml_world_lg_")) {
+                a.rec.file.removePrefix("iml_world_lg_").toIntOrNull()?.let { nj.put("_league_id", it) }
+            }
+            natMap[rec.optString("nat", "")]?.let { nj.put("_nation_id", it) }
+            nj.put("initial_base_team_id", 0)
+            for (k in listOf("games", "goal", "assist", "red_card")) nj.put(k, 0)
+            val ca = nj.optJSONObject("_iml_ca") ?: JSONObject()
+            if (rec.optInt("ca", 0) > 0) ca.put("ca", rec.optInt("ca"))
+            if (rec.optInt("pa", 0) > 0) ca.put("pa", rec.optInt("pa"))
+            nj.put("_iml_ca", ca)
+            val until = rec.optInt("until", 3).let { if (it <= 0) 3 else it }
+            nj.put("_iml_contract", JSONObject().put("wage", rec.optInt("wage", 0)).put("until", until))
+            nj.put("_iml_perm", JSONObject())
+
+            rows.put(JSONArray().put(card).put(serial).put(nj.toString()).put("match_stats").put(nowIso))
+            plist.put(
+                JSONObject()
+                    .put("gameplayer_id", JSONObject().put("id", card).put("serial", serial))
+                    .put("uniform_number", shirt)
+            )
+
+            // Move the world record to the user's club.
+            val fromClub = rec.optInt("club", 0)
+            val moved = JSONObject(rec.toString())
+            moved.put("club", team)
+            moved.put("src", "t")
+            moved.put("shirt", shirt)
+            moved.put("moved", date)
+            if (a.rec.file != "iml_world_v1") players.remove(a.rec.pid)
+            v1p.put(a.rec.pid, moved)
+            fileObj.optJSONObject("clubs")?.optJSONObject(fromClub.toString())?.let {
+                it.put("n", max(0, it.optInt("n", 0) - 1))
+            }
+            v1c?.optJSONObject(teamId)?.let { it.put("n", it.optInt("n", 0) + 1) }
+            club?.let { it.put("n", it.optInt("n", 0) + 1) }
+
+            signed.put(
+                JSONObject().put("card", card).put("team", fromClub).put("name", rec.optString("name", ""))
+                    .put("fee", a.fee).put("season", season).put("fixture", round).put("free", a.fee <= 0.0)
+            )
+            if (a.fee > 0.0) {
+                ledgerArr.put(
+                    JSONObject().put("season", season).put("fixture", round).put("kind", "transfer-in")
+                        .put("amount", -a.fee).put("note", "签下 " + rec.optString("name", ""))
+                        .put("card", card).put("date", date)
+                )
+            }
+            owned.add(card)
+            used.add(shirt)
+            added++
+        }
+
+        if (added > 0) {
+            for ((k, obj) in fileObjs) if (k != "iml_world_v1") meta.put(k, obj.toString())
+            meta.put("iml_world_v1", v1.toString())
+            meta.put("iml_market_v1", mk.toString())
+            squadRow.put(1, squad.toString())
+        }
+        return added
     }
 
     // ---------- Animations ----------
@@ -647,7 +1102,11 @@ class MainActivity : ComponentActivity() {
             if (sb.isNotEmpty()) return sb.toString()
         }
         return listOf(
-            "v1.4  •  ${t("terbaru", "latest")}" to t(
+            "v1.5  •  ${t("terbaru", "latest")}" to t(
+                "• Tambah Pemain: cari pemain mana pun dari database save dan masukkan ke skuad tanpa transfer di game\n• Pilihan gratis atau bayar harga pasar dari budget transfer\n• Nomor jersey bisa dipilih atau otomatis\n• Antrian pemain, diterapkan saat Export",
+                "• Add Player: search any player in the save's database and add them to your squad without an in-game transfer\n• Free, or pay the market price from the transfer budget\n• Pick a shirt number or let it be automatic\n• Player queue, applied on Export"
+            ),
+            "v1.4" to t(
                 "• Animasi: tampilan muncul bertahap, logo berdenyut halus\n• Pengumuman bisa berupa teks berjalan\n• Animasi bisa dimatikan dari server (dan otomatis mati jika animasi sistem dimatikan)",
                 "• Animations: staggered entrance and a gently pulsing logo\n• Announcements can be a scrolling ticker\n• Animations can be switched off from the server (and are off when system animations are off)"
             ),
@@ -683,6 +1142,9 @@ class MainActivity : ComponentActivity() {
         window.statusBarColor = C_BG
         window.navigationBarColor = C_BG
         coachHint = null
+        searchInput = null
+        resultsBox = null
+        queueBox = null
         anims.forEach { it.cancel() }
         anims.clear()
 
@@ -836,6 +1298,8 @@ class MainActivity : ComponentActivity() {
             )
         }
 
+        if (showAddCard()) buildAddCard()
+
         // Actions
         container.addView(
             button(t("👁  Preview Perubahan", "👁  Preview Changes"), C_CARD, C_TEXT, C_FIELD_STROKE) { preview() },
@@ -890,6 +1354,8 @@ class MainActivity : ComponentActivity() {
         footer.gravity = Gravity.CENTER
         container.addView(footer, lp())
 
+        refreshQueue()
+        refreshResults()
         refreshState()
 
         if (!entranceDone) {
@@ -948,6 +1414,8 @@ class MainActivity : ComponentActivity() {
 
         setEditorEnabled(editorEnabled)
         setCoachEnabled(editorEnabled && hasCoach)
+        searchInput?.isEnabled = editorEnabled
+        searchInput?.alpha = if (editorEnabled) 1f else 0.45f
     }
 
     private fun addSection(title: String, accent: Int) {
@@ -1106,7 +1574,10 @@ class MainActivity : ComponentActivity() {
             editorEnabled = true
             statusKey = "loaded"
             statusArg = ""
+            pending.clear()
+            refreshQueue()
             refreshState()
+            startIndexing()
             Toast.makeText(this, t("Save berhasil diimport", "Save imported"), Toast.LENGTH_SHORT).show()
         } catch (e: Exception) {
             rootJson = null
@@ -1114,6 +1585,11 @@ class MainActivity : ComponentActivity() {
             hasCoach = false
             coach = null
             editorEnabled = false
+            pending.clear()
+            indexGen++
+            playerIndex = null
+            refreshQueue()
+            refreshResults()
             statusKey = "load_fail"
             statusArg = e.message ?: ""
             refreshState()
@@ -1173,7 +1649,7 @@ class MainActivity : ComponentActivity() {
             else ""
             android.app.AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
                 .setTitle(t("Preview nilai yang akan disimpan", "Values that will be saved"))
-                .setMessage(lines.joinToString("\n") + warn)
+                .setMessage(lines.joinToString("\n") + warn + addInfo())
                 .setPositiveButton("OK", null)
                 .show()
         } catch (e: Exception) {
@@ -1202,6 +1678,16 @@ class MainActivity : ComponentActivity() {
                 t("Nilai keuangan tidak boleh negatif.", "Finance values must not be negative.")
             }
 
+            val adds = pending.toList()
+            val fees = adds.sumOf { it.fee }
+            val budgetOut = if (fees > 0) Math.round((budget - fees) * 10.0) / 10.0 else budget
+            require(budgetOut >= 0) {
+                t(
+                    "Budget transfer tidak cukup untuk membayar pemain baru (butuh €${money(fees)}M).",
+                    "Transfer budget is not enough to pay for the new players (needs €${money(fees)}M)."
+                )
+            }
+
             // If the server hides the coach card, the coach data is left untouched.
             val co = if (coachUi()) coach else null
             if (co != null) {
@@ -1225,8 +1711,8 @@ class MainActivity : ComponentActivity() {
                 putNum(wallet, "balance_eur", walletValue)
             }
 
-            c.put("budget", budget)
-            f.put("budget", budget)
+            c.put("budget", budgetOut)
+            f.put("budget", budgetOut)
             c.put("wage_cap", cap)
             c.put("payroll", payrollValue)
             f.put("wage_alloc", allocation)
@@ -1236,6 +1722,7 @@ class MainActivity : ComponentActivity() {
             setLedgerTotal(arr, "matchday", read("rev_matchday"))
             setLedgerTotal(arr, "sponsor", read("rev_sponsor"))
             setLedgerTotal(arr, "europe", read("rev_europe"))
+            if (adds.isNotEmpty()) applyAdds(parsed, adds, arr)
 
             val meta = parsed.getJSONObject("meta")
             meta.put("iml_finance_v1", f.toString())
@@ -1250,6 +1737,13 @@ class MainActivity : ComponentActivity() {
                 ?: error(t("Tidak dapat menulis file tujuan", "Could not write the destination file"))
             statusKey = "export_ok"
             statusArg = uri.lastPathSegment ?: ""
+            if (adds.isNotEmpty()) {
+                pending.clear()
+                put("club_budget", budgetOut)
+                playerIndex = null
+                startIndexing()
+                refreshQueue()
+            }
             refreshState()
             Toast.makeText(
                 this,

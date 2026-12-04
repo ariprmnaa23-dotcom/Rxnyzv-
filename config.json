@@ -6,13 +6,13 @@
     "en": "A new version of RXNYZ Save Editor is available. Please download and install it."
   },
   "banner": {
-  "id": "Update v1.4 segera hadir!",
-  "en": "Update v1.4 coming soon!"
-},
+    "id": "",
+    "en": ""
+  },
   "title": "RXNYZ SAVE EDITOR",
   "subtitle": {
-    "id": "Editor save untuk masterleague eFootball73",
-    "en": "Save editor for masterleague eFootball73"
+    "id": "Editor save untuk eFootball Liga Utama 73",
+    "en": "Save editor for eFootball Liga Utama 73"
   },
   "theme": {
     "bg": "#0A0E16",
@@ -24,5 +24,6 @@
   "logo_url": "",
   "show_coach": true,
   "animations": true,
-  "banner_scroll": true
+  "banner_scroll": true,
+  "show_add_player": true
 }
