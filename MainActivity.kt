@@ -39,7 +39,7 @@ import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 import kotlin.math.max
 
-private const val APP_VERSION = "1.7"
+private const val APP_VERSION = "1.7.1"
 
 // Remote config: edit config.json in the GitHub repo and every installed app picks it up.
 private const val CONFIG_URL = "https://raw.githubusercontent.com/ariprmnaa23-dotcom/Rxnyzv-/main/config.json"
@@ -291,6 +291,7 @@ class MainActivity : ComponentActivity() {
     private var indexGen = 0
     private val pending = mutableListOf<Pending>()
     private var searchText = ""
+    private var resultLimit = 20
     private var searchInput: EditText? = null
     private var resultsBox: LinearLayout? = null
     private var queueBox: LinearLayout? = null
@@ -344,6 +345,7 @@ class MainActivity : ComponentActivity() {
 
     private fun buildIndex(files: Map<String, String>, owned: Set<Long>, team: Int): List<PRec> {
         val byCard = HashMap<Long, PRec>()
+        val noCard = ArrayList<PRec>()
         for ((file, text) in files) {
             val d = try {
                 JSONObject(text)
@@ -356,20 +358,31 @@ class MainActivity : ComponentActivity() {
             while (keys.hasNext()) {
                 val pid = keys.next()
                 val rec = players.optJSONObject(pid) ?: continue
-                val card = rec.optLong("card", 0L)
-                if (card == 0L || owned.contains(card)) continue
+                val card = if (rec.isNull("card")) 0L else rec.optLong("card", 0L)
+                if (card != 0L && owned.contains(card)) continue
                 val clubId = rec.optInt("club", 0)
                 if (clubId == team) continue
                 val name = rec.optString("name", "")
                 if (name.isBlank()) continue
                 val clubName = clubs?.optJSONObject(clubId.toString())?.optString("name", "") ?: ""
-                byCard[card] = PRec(
-                    file, pid, name, norm(name), rec.optString("pos", ""), rec.optInt("ovr", 0),
+                val posRaw = if (rec.isNull("pos")) "" else rec.optString("pos", "")
+                val pos = posRaw.ifBlank {
+                    when (rec.optString("grp", "")) {
+                        "G" -> "GK"
+                        "D" -> "DF"
+                        "M" -> "MF"
+                        "F" -> "FW"
+                        else -> "?"
+                    }
+                }
+                val r = PRec(
+                    file, pid, name, norm(name), pos, if (rec.isNull("ovr")) 0 else rec.optInt("ovr", 0),
                     clubId, clubName.ifBlank { "#$clubId" }, rec.optDouble("value", 0.0), card
                 )
+                if (card == 0L) noCard.add(r) else byCard[card] = r
             }
         }
-        return byCard.values.toList()
+        return byCard.values.toList() + noCard
     }
 
     private fun buildAddCard() {
@@ -404,6 +417,7 @@ class MainActivity : ComponentActivity() {
                 override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) {}
                 override fun afterTextChanged(s: Editable?) {
                     searchText = s?.toString() ?: ""
+                    resultLimit = 20
                     refreshResults()
                 }
             })
@@ -447,7 +461,7 @@ class MainActivity : ComponentActivity() {
             )
             return
         }
-        val queued = pending.map { it.rec.card }.toSet()
+        val queued = pending.map { it.rec.card }.filter { it != 0L }.toSet()
         val numeric = q.all { it.isDigit() }
         val found = idx.filter { r ->
             r.card !in queued && if (numeric) {
@@ -459,81 +473,26 @@ class MainActivity : ComponentActivity() {
             .sortedWith(
                 compareByDescending<PRec> { numeric && (it.pid == q || it.card.toString() == q) }
                     .thenByDescending { it.ovr }
+                    .thenBy { it.name }
             )
-            .take(20)
         if (found.isEmpty()) {
             note(t("Tidak ada pemain yang cocok.", "No matching players."))
             return
         }
-        found.forEach { box.addView(resultRow(it), lp(top = 8)) }
-    }
-
-    // Optional real card art: config key card_image_url, e.g. https://.../cards/{card}.png ({card} or {pid}).
-    private val cardPool = java.util.concurrent.Executors.newFixedThreadPool(3)
-    private val cardMem = android.util.LruCache<Long, Bitmap>(60)
-    private val cardMissing = java.util.Collections.synchronizedSet(HashSet<Long>())
-
-    private fun cardUrl(r: PRec): String {
-        val tpl = cfg?.optString("card_image_url", "") ?: ""
-        if (!tpl.startsWith("https://")) return ""
-        return tpl.replace("{card}", r.card.toString()).replace("{pid}", r.pid)
-    }
-
-    private fun decodeCard(bytes: ByteArray): Bitmap? {
-        val b = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, b)
-        if (b.outWidth <= 0 || b.outHeight <= 0) return null
-        var sample = 1
-        while (max(b.outWidth, b.outHeight) / sample > 400) sample *= 2
-        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
-    }
-
-    private fun showCardArt(card: LinearLayout, r: PRec, bmp: Bitmap, radiusDp: Int) {
-        if (card.tag != r.card) return
-        card.removeAllViews()
-        card.setPadding(0, 0, 0, 0)
-        val iv = ImageView(this).apply {
-            setImageBitmap(bmp)
-            scaleType = ImageView.ScaleType.FIT_XY
-        }
-        card.addView(iv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        card.clipToOutline = true
-        card.outlineProvider = object : ViewOutlineProvider() {
-            override fun getOutline(view: View, outline: android.graphics.Outline) {
-                outline.setRoundRect(0, 0, view.width, view.height, dp(radiusDp).toFloat())
-            }
-        }
-    }
-
-    private fun loadCardArt(card: LinearLayout, r: PRec, radiusDp: Int) {
-        val url = cardUrl(r)
-        if (url.isEmpty() || r.card in cardMissing) return
-        val hit = cardMem.get(r.card)
-        if (hit != null) {
-            showCardArt(card, r, hit, radiusDp)
-            return
-        }
-        cardPool.execute {
-            try {
-                val dir = File(cacheDir, "cards").apply { mkdirs() }
-                val f = File(dir, "${r.card}.img")
-                var bytes: ByteArray? = if (f.exists()) f.readBytes() else null
-                if (bytes == null) {
-                    bytes = httpGet(url, 1_500_000)
-                    if (bytes != null && decodeCard(bytes) != null) f.writeBytes(bytes) else bytes = null
-                }
-                val bmp = bytes?.let { decodeCard(it) }
-                if (bmp == null) {
-                    cardMissing.add(r.card)
-                    return@execute
-                }
-                cardMem.put(r.card, bmp)
-                runOnUiThread {
-                    if (!isFinishing && !isDestroyed) showCardArt(card, r, bmp, radiusDp)
-                }
-            } catch (e: Exception) {
-                cardMissing.add(r.card)
-            }
+        note(t("${found.size} pemain ditemukan", "${found.size} players found"))
+        found.take(resultLimit).forEach { box.addView(resultRow(it), lp(top = 8)) }
+        if (found.size > resultLimit) {
+            val left = found.size - resultLimit
+            box.addView(
+                button(
+                    t("Tampilkan lebih banyak (sisa $left)", "Show more ($left left)"),
+                    C_FIELD, C_ACCENT, C_FIELD_STROKE
+                ) {
+                    resultLimit += 20
+                    refreshResults()
+                },
+                lp(top = 10)
+            )
         }
     }
 
@@ -558,10 +517,9 @@ class MainActivity : ComponentActivity() {
                 setStroke(dp(1), pal[2])
             }
             layoutParams = LinearLayout.LayoutParams(dp(widthDp), dp(heightDp))
-            tag = r.card
         }
         card.addView(
-            tv(r.ovr.toString(), 26f * scale, pal[2], "sans-serif-black").apply { gravity = Gravity.CENTER },
+            tv(if (r.ovr > 0) r.ovr.toString() else "–", 26f * scale, pal[2], "sans-serif-black").apply { gravity = Gravity.CENTER },
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         )
         card.addView(
@@ -581,7 +539,6 @@ class MainActivity : ComponentActivity() {
             },
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         )
-        loadCardArt(card, r, (10 * scale).toInt())
         return card
     }
 
@@ -595,16 +552,37 @@ class MainActivity : ComponentActivity() {
                 shape(C_FIELD, 12, C_FIELD_STROKE, 1),
                 null
             )
-            setOnClickListener { showAddDialog(r) }
+            if (r.card == 0L) {
+                alpha = 0.6f
+                setOnClickListener {
+                    Toast.makeText(
+                        this@MainActivity,
+                        t(
+                            "Pemain ini tidak punya ID kartu di save (biasanya pemain muda/regen), jadi belum bisa ditambahkan.",
+                            "This player has no card ID in the save (usually a youth/regen player), so it cannot be added yet."
+                        ),
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            } else {
+                setOnClickListener { showAddDialog(r) }
+            }
         }
         row.addView(playerCard(r, 58, 78))
         val text = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         text.addView(tv(r.name, 15f, C_TEXT, "sans-serif-medium"), lp())
         text.addView(
-            tv("${r.pos} • OVR ${r.ovr} • ${r.clubName} • €${money(r.value)}M", 11f, C_MUTED),
+            tv("${r.pos} • OVR ${if (r.ovr > 0) r.ovr.toString() else "–"} • ${r.clubName} • €${money(r.value)}M", 11f, C_MUTED),
             lp(top = 2)
         )
-        text.addView(tv("ID ${r.pid}  •  Card ${r.card}", 10f, C_MUTED_DIM), lp(top = 2))
+        text.addView(
+            tv(
+                if (r.card == 0L) t("ID ${r.pid}  •  tanpa ID kartu (tidak bisa ditambah)", "ID ${r.pid}  •  no card ID (cannot be added)")
+                else "ID ${r.pid}  •  Card ${r.card}",
+                10f, C_MUTED_DIM
+            ),
+            lp(top = 2)
+        )
         row.addView(text, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
             setMargins(dp(12), 0, 0, 0)
         })
@@ -1248,9 +1226,9 @@ class MainActivity : ComponentActivity() {
             if (sb.isNotEmpty()) return sb.toString()
         }
         return listOf(
-            "v1.7  •  ${t("terbaru", "latest")}" to t(
-                "• Kartu pemain bisa memakai gambar sendiri lewat card_image_url di config.json (jika gambar tidak ada, kartu buatan app dipakai)",
-                "• Player cards can use your own images via card_image_url in config.json (falls back to the app-drawn card when an image is missing)"
+            "v1.7.1  •  ${t("terbaru", "latest")}" to t(
+                "• Tambah Pemain: semua pemain di database save sekarang muncul di daftar, termasuk yang belum punya ID kartu (ditandai, belum bisa ditambah)\n• Hasil pencarian tidak dibatasi 20 lagi: ada tombol Tampilkan lebih banyak dan jumlah hasil",
+                "• Add Player: every player in the save's database now appears in the list, including those without a card ID (marked, cannot be added yet)\n• Search results are no longer capped at 20: a Show more button and a result count were added"
             ),
             "v1.6.1" to t(
                 "• Tambah Pemain: tiap pemain tampil dengan kartu buatan app (warna sesuai OVR)\n• Kartu besar di dialog tambah pemain dan kartu kecil di antrian",
