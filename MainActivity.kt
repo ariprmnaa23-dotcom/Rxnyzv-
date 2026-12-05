@@ -39,7 +39,7 @@ import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 import kotlin.math.max
 
-private const val APP_VERSION = "1.6.1"
+private const val APP_VERSION = "1.7"
 
 // Remote config: edit config.json in the GitHub repo and every installed app picks it up.
 private const val CONFIG_URL = "https://raw.githubusercontent.com/ariprmnaa23-dotcom/Rxnyzv-/main/config.json"
@@ -468,6 +468,75 @@ class MainActivity : ComponentActivity() {
         found.forEach { box.addView(resultRow(it), lp(top = 8)) }
     }
 
+    // Optional real card art: config key card_image_url, e.g. https://.../cards/{card}.png ({card} or {pid}).
+    private val cardPool = java.util.concurrent.Executors.newFixedThreadPool(3)
+    private val cardMem = android.util.LruCache<Long, Bitmap>(60)
+    private val cardMissing = java.util.Collections.synchronizedSet(HashSet<Long>())
+
+    private fun cardUrl(r: PRec): String {
+        val tpl = cfg?.optString("card_image_url", "") ?: ""
+        if (!tpl.startsWith("https://")) return ""
+        return tpl.replace("{card}", r.card.toString()).replace("{pid}", r.pid)
+    }
+
+    private fun decodeCard(bytes: ByteArray): Bitmap? {
+        val b = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, b)
+        if (b.outWidth <= 0 || b.outHeight <= 0) return null
+        var sample = 1
+        while (max(b.outWidth, b.outHeight) / sample > 400) sample *= 2
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+    }
+
+    private fun showCardArt(card: LinearLayout, r: PRec, bmp: Bitmap, radiusDp: Int) {
+        if (card.tag != r.card) return
+        card.removeAllViews()
+        card.setPadding(0, 0, 0, 0)
+        val iv = ImageView(this).apply {
+            setImageBitmap(bmp)
+            scaleType = ImageView.ScaleType.FIT_XY
+        }
+        card.addView(iv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        card.clipToOutline = true
+        card.outlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(view: View, outline: android.graphics.Outline) {
+                outline.setRoundRect(0, 0, view.width, view.height, dp(radiusDp).toFloat())
+            }
+        }
+    }
+
+    private fun loadCardArt(card: LinearLayout, r: PRec, radiusDp: Int) {
+        val url = cardUrl(r)
+        if (url.isEmpty() || r.card in cardMissing) return
+        val hit = cardMem.get(r.card)
+        if (hit != null) {
+            showCardArt(card, r, hit, radiusDp)
+            return
+        }
+        cardPool.execute {
+            try {
+                val dir = File(cacheDir, "cards").apply { mkdirs() }
+                val f = File(dir, "${r.card}.img")
+                var bytes: ByteArray? = if (f.exists()) f.readBytes() else null
+                if (bytes == null) {
+                    bytes = httpGet(url, 1_500_000)
+                    if (bytes != null && decodeCard(bytes) != null) f.writeBytes(bytes) else bytes = null
+                }
+                val bmp = bytes?.let { decodeCard(it) }
+                if (bmp == null) {
+                    cardMissing.add(r.card)
+                    return@execute
+                }
+                cardMem.put(r.card, bmp)
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) showCardArt(card, r, bmp, radiusDp)
+                }
+            } catch (e: Exception) {
+                cardMissing.add(r.card)
+            }
+        }
+    }
+
     // Card palette by overall rating: top, bottom, accent (text/stripe).
     private fun cardPalette(ovr: Int): IntArray = when {
         ovr >= 95 -> intArrayOf(0xFF8B5CF6.toInt(), 0xFF1E1B4B.toInt(), 0xFFF3E8FF.toInt())
@@ -489,6 +558,7 @@ class MainActivity : ComponentActivity() {
                 setStroke(dp(1), pal[2])
             }
             layoutParams = LinearLayout.LayoutParams(dp(widthDp), dp(heightDp))
+            tag = r.card
         }
         card.addView(
             tv(r.ovr.toString(), 26f * scale, pal[2], "sans-serif-black").apply { gravity = Gravity.CENTER },
@@ -511,6 +581,7 @@ class MainActivity : ComponentActivity() {
             },
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         )
+        loadCardArt(card, r, (10 * scale).toInt())
         return card
     }
 
@@ -1177,7 +1248,11 @@ class MainActivity : ComponentActivity() {
             if (sb.isNotEmpty()) return sb.toString()
         }
         return listOf(
-            "v1.6.1  •  ${t("terbaru", "latest")}" to t(
+            "v1.7  •  ${t("terbaru", "latest")}" to t(
+                "• Kartu pemain bisa memakai gambar sendiri lewat card_image_url di config.json (jika gambar tidak ada, kartu buatan app dipakai)",
+                "• Player cards can use your own images via card_image_url in config.json (falls back to the app-drawn card when an image is missing)"
+            ),
+            "v1.6.1" to t(
                 "• Tambah Pemain: tiap pemain tampil dengan kartu buatan app (warna sesuai OVR)\n• Kartu besar di dialog tambah pemain dan kartu kecil di antrian",
                 "• Add Player: each player shows an app-drawn card (color by OVR)\n• Large card in the add dialog and a small one in the queue"
             ),
