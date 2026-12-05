@@ -39,7 +39,7 @@ import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 import kotlin.math.max
 
-private const val APP_VERSION = "1.7.3"
+private const val APP_VERSION = "1.8"
 
 // Remote config: edit config.json in the GitHub repo and every installed app picks it up.
 private const val CONFIG_URL = "https://raw.githubusercontent.com/ariprmnaa23-dotcom/Rxnyzv-/main/config.json"
@@ -152,6 +152,38 @@ private fun applyTheme(theme: JSONObject?) {
 // Largest integer a double (and JSON in JS) represents exactly.
 private const val MAX_WALLET = 9007199254740991.0
 private const val INT_LIMIT = 2147483647.0
+private class StatSlot(val idx: Int, val id: String, val en: String)
+
+// Attribute slots inside gameplayers[].json.parameters, grouped like the in-game rating screen.
+private val STAT_GROUPS: List<Triple<String, String, List<StatSlot>>> = listOf(
+    Triple("Kiper", "Goalkeeping", listOf(
+        StatSlot(16, "Insting kiper", "GK awareness"), StatSlot(29, "Menangkap bola", "GK catching"),
+        StatSlot(30, "Membuang bola", "GK clearing"), StatSlot(31, "Refleks", "GK reflexes"),
+        StatSlot(32, "Jangkauan", "GK reach")
+    )),
+    Triple("Menyerang", "Attacking", listOf(
+        StatSlot(14, "Insting menyerang", "Offensive awareness"), StatSlot(17, "Menggiring bola", "Dribbling"),
+        StatSlot(18, "Kontrol bola", "Ball control"), StatSlot(19, "Kontrol ketat", "Tight possession"),
+        StatSlot(20, "Penyelesaian", "Finishing"), StatSlot(23, "Sundulan", "Heading"),
+        StatSlot(27, "Bola mati", "Place kicking"), StatSlot(28, "Lengkungan", "Curl")
+    )),
+    Triple("Umpan", "Passing", listOf(
+        StatSlot(21, "Umpan bawah", "Low pass"), StatSlot(22, "Umpan lambung", "Lofted pass")
+    )),
+    Triple("Bertahan", "Defending", listOf(
+        StatSlot(15, "Insting bertahan", "Defensive awareness"), StatSlot(24, "Merebut bola", "Ball winning"),
+        StatSlot(25, "Agresi", "Aggression"), StatSlot(26, "Keterlibatan bertahan", "Defensive engagement")
+    )),
+    Triple("Fisik", "Physical", listOf(
+        StatSlot(34, "Kecepatan", "Speed"), StatSlot(38, "Akselerasi", "Acceleration"),
+        StatSlot(35, "Kontak fisik", "Physical contact"), StatSlot(36, "Kontrol badan", "Balance"),
+        StatSlot(37, "Tenaga tembakan", "Kicking power"), StatSlot(39, "Lompatan", "Jumping"),
+        StatSlot(40, "Stamina", "Stamina")
+    ))
+)
+private val ALL_STAT_SLOTS: List<Int> = STAT_GROUPS.flatMap { g -> g.third.map { it.idx } }
+private const val STAT_MAX = 255
+
 private val FIN_KEYS = listOf(
     "club_budget", "wage_cap", "payroll", "wage_alloc", "ops",
     "rev_tv", "rev_matchday", "rev_sponsor", "rev_europe"
@@ -165,6 +197,10 @@ class MainActivity : ComponentActivity() {
     private var club: JSONObject? = null
     private var ledger: JSONArray? = null
     private var coach: JSONObject? = null
+    private class SquadP(val card: Long, val name: String, val pos: String, val ovr: Int, val params: IntArray)
+    private var squadPlayers: List<SquadP> = emptyList()
+    private val statEdits = HashMap<Long, HashMap<Int, Int>>()
+    private var statsBox: LinearLayout? = null
     private var worldKey = ""
     private var finOk = false
     private var teamId = ""
@@ -302,6 +338,7 @@ class MainActivity : ComponentActivity() {
     private var resultsBox: LinearLayout? = null
     private var queueBox: LinearLayout? = null
 
+    private fun showStatsCard(): Boolean = cfg?.optBoolean("show_stats", true) ?: true
     private fun showAddCard(): Boolean = cfg?.optBoolean("show_add_player", true) ?: true
 
     // Lowercase and strip accents so "vinicius" finds "Vinícius".
@@ -389,6 +426,236 @@ class MainActivity : ComponentActivity() {
             }
         }
         return byCard.values.toList() + noCard
+    }
+
+    // ---------- Player stats editor ----------
+    private fun loadSquadPlayers(root: JSONObject) {
+        val list = ArrayList<SquadP>()
+        try {
+            val meta = root.getJSONObject("meta")
+            val names = HashMap<Long, JSONObject>()
+            val v1 = JSONObject(meta.optString("iml_world_v1").ifBlank { "{}" })
+            val pl = v1.optJSONObject("players")
+            if (pl != null) {
+                val ks = pl.keys()
+                while (ks.hasNext()) {
+                    val rec = pl.optJSONObject(ks.next()) ?: continue
+                    val c = if (rec.isNull("card")) 0L else rec.optLong("card", 0L)
+                    if (c != 0L) names[c] = rec
+                }
+            }
+            val rows = root.getJSONObject("tables").getJSONObject("gameplayers").getJSONArray("rows")
+            for (i in 0 until rows.length()) {
+                val r = rows.getJSONArray(i)
+                val card = r.getLong(0)
+                val j = JSONObject(r.getString(2))
+                val pa = j.optJSONArray("parameters") ?: continue
+                val params = IntArray(pa.length()) { pa.optInt(it, 0) }
+                val w = names[card]
+                val pos = if (w == null || w.isNull("pos")) "" else w.optString("pos", "")
+                list.add(SquadP(card, w?.optString("name", "")?.ifBlank { null } ?: "Card $card", pos, j.optInt("_overall", 0), params))
+            }
+        } catch (e: Exception) {
+            list.clear()
+        }
+        squadPlayers = list
+    }
+
+    private fun buildStatsCard() {
+        addSection(t("📊  STATISTIK PEMAIN", "📊  PLAYER STATS"), C_OK)
+        currentCard.addView(
+            tv(
+                t(
+                    "Edit atribut pemain di skuad lu. Nilai bisa di atas 99 (game menampilkan sampai 3 digit). OVR dihitung ulang oleh game.",
+                    "Edit the attributes of the players in your squad. Values can go above 99 (the game shows up to 3 digits). The game recalculates OVR."
+                ),
+                12f, C_MUTED_DIM
+            ),
+            lp(top = 4)
+        )
+        val allIn = EditText(this).apply {
+            setSingleLine(true)
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+            setTextColor(C_TEXT)
+            setHintTextColor(C_MUTED_DIM)
+            hint = t("Nilai untuk semua stat, mis. 99 atau 108", "Value for every stat, e.g. 99 or 108")
+            textSize = 16f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = shape(C_FIELD, 12, C_FIELD_STROKE, 1)
+        }
+        currentCard.addView(allIn, lp(top = 12))
+        currentCard.addView(
+            button(
+                t("⚡  Set semua stat semua pemain skuad", "⚡  Set every stat of every squad player"),
+                C_FIELD, C_OK, C_FIELD_STROKE
+            ) {
+                val v = allIn.text.toString().trim().toIntOrNull()
+                when {
+                    !hasSave -> Toast.makeText(this, t("Import save dulu", "Import a save first"), Toast.LENGTH_SHORT).show()
+                    v == null || v !in 1..STAT_MAX ->
+                        Toast.makeText(this, t("Isi nilai 1–$STAT_MAX", "Enter a value 1–$STAT_MAX"), Toast.LENGTH_SHORT).show()
+                    else -> {
+                        squadPlayers.forEach { p -> setAllStats(p, v) }
+                        refreshStats()
+                        Toast.makeText(this, t("Masuk antrian. Tekan Export untuk menyimpan.", "Queued. Press Export to save."), Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
+            lp(top = 8)
+        )
+        currentCard.addView(
+            button(t("↩  Batalkan semua edit stat", "↩  Discard all stat edits"), C_FIELD, C_MUTED, C_FIELD_STROKE) {
+                statEdits.clear()
+                refreshStats()
+            },
+            lp(top = 8)
+        )
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        statsBox = box
+        currentCard.addView(box, lp(top = 10))
+        refreshStats()
+    }
+
+    private fun setAllStats(p: SquadP, v: Int) {
+        val ed = HashMap<Int, Int>()
+        ALL_STAT_SLOTS.forEach { idx ->
+            if (idx < p.params.size && p.params[idx] != v) ed[idx] = v
+        }
+        if (ed.isEmpty()) statEdits.remove(p.card) else statEdits[p.card] = ed
+    }
+
+    private fun refreshStats() {
+        val box = statsBox ?: return
+        box.removeAllViews()
+        if (!hasSave) {
+            box.addView(tv(t("Import save untuk melihat pemain skuad.", "Import a save to see your squad."), 12f, C_MUTED_DIM), lp(top = 4))
+            return
+        }
+        if (squadPlayers.isEmpty()) {
+            box.addView(tv(t("Tidak ada data pemain di save ini.", "No player data in this save."), 12f, C_MUTED_DIM), lp(top = 4))
+            return
+        }
+        squadPlayers.sortedByDescending { it.ovr }.forEach { p ->
+            val edited = statEdits.containsKey(p.card)
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(14), dp(10), dp(14), dp(10))
+                background = RippleDrawable(
+                    ColorStateList.valueOf(0x22FFFFFF),
+                    shape(C_FIELD, 12, if (edited) C_OK else C_FIELD_STROKE, 1),
+                    null
+                )
+                setOnClickListener { showStatDialog(p) }
+            }
+            val text = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            text.addView(tv(p.name, 14f, C_TEXT, "sans-serif-medium"), lp())
+            text.addView(
+                tv("${p.pos.ifBlank { "?" }} • OVR ${p.ovr}" + if (edited) "  •  " + t("diedit", "edited") else "", 11f, if (edited) C_OK else C_MUTED),
+                lp(top = 2)
+            )
+            row.addView(text, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(tv("›", 20f, C_MUTED_DIM))
+            box.addView(row, lp(top = 6))
+        }
+    }
+
+    private fun showStatDialog(p: SquadP) {
+        val edits = statEdits[p.card]
+        val inputs = HashMap<Int, EditText>()
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(6), dp(20), dp(6))
+        }
+        val allIn = EditText(this).apply {
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+            setSingleLine(true)
+            hint = t("Isi semua dengan…", "Fill all with…")
+        }
+        val fillBtn = Button(this).apply {
+            text = t("Isi semua", "Fill all")
+            setOnClickListener {
+                val v = allIn.text.toString().trim().toIntOrNull()
+                if (v == null || v !in 1..STAT_MAX) {
+                    Toast.makeText(this@MainActivity, t("Isi nilai 1–$STAT_MAX", "Enter a value 1–$STAT_MAX"), Toast.LENGTH_SHORT).show()
+                } else {
+                    inputs.values.forEach { it.setText(v.toString()) }
+                }
+            }
+        }
+        val top = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        top.addView(allIn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        top.addView(fillBtn)
+        root.addView(top)
+        STAT_GROUPS.forEach { (idTitle, enTitle, slots) ->
+            root.addView(tv(t(idTitle, enTitle).uppercase(), 11f, C_OK, "sans-serif-medium"), lp(top = 14, bottom = 2))
+            slots.forEach { sl ->
+                if (sl.idx >= p.params.size) return@forEach
+                val line = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                line.addView(
+                    tv("${t(sl.id, sl.en)}  (#${sl.idx})", 13f, C_TEXT),
+                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                )
+                val e = EditText(this).apply {
+                    inputType = android.text.InputType.TYPE_CLASS_NUMBER
+                    setSingleLine(true)
+                    gravity = Gravity.CENTER
+                    setText((edits?.get(sl.idx) ?: p.params[sl.idx]).toString())
+                }
+                inputs[sl.idx] = e
+                line.addView(e, LinearLayout.LayoutParams(dp(84), ViewGroup.LayoutParams.WRAP_CONTENT))
+                root.addView(line)
+            }
+        }
+        val scroll = ScrollView(this).apply { addView(root) }
+        android.app.AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle("${p.name}  •  ${p.pos.ifBlank { "?" }} ${p.ovr}")
+            .setView(scroll)
+            .setPositiveButton(t("Simpan", "Save")) { _, _ ->
+                val ed = HashMap<Int, Int>()
+                var bad = false
+                inputs.forEach { (idx, e) ->
+                    val v = e.text.toString().trim().toIntOrNull()
+                    if (v == null || v !in 1..STAT_MAX) bad = true
+                    else if (v != p.params[idx]) ed[idx] = v
+                }
+                if (bad) {
+                    Toast.makeText(this, t("Semua nilai harus 1–$STAT_MAX", "All values must be 1–$STAT_MAX"), Toast.LENGTH_LONG).show()
+                } else {
+                    if (ed.isEmpty()) statEdits.remove(p.card) else statEdits[p.card] = ed
+                    refreshStats()
+                    Toast.makeText(this, t("Masuk antrian. Tekan Export untuk menyimpan.", "Queued. Press Export to save."), Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNeutralButton(t("Reset", "Reset")) { _, _ ->
+                statEdits.remove(p.card)
+                refreshStats()
+            }
+            .setNegativeButton(t("Batal", "Cancel"), null)
+            .show()
+    }
+
+    private fun applyStatEdits(root: JSONObject): Int {
+        if (statEdits.isEmpty()) return 0
+        val rows = root.getJSONObject("tables").getJSONObject("gameplayers").getJSONArray("rows")
+        var n = 0
+        for (i in 0 until rows.length()) {
+            val r = rows.getJSONArray(i)
+            val ed = statEdits[r.getLong(0)] ?: continue
+            val j = JSONObject(r.getString(2))
+            val pa = j.optJSONArray("parameters") ?: continue
+            for ((slot, v) in ed) if (slot < pa.length()) pa.put(slot, v)
+            r.put(2, j.toString())
+            n++
+        }
+        return n
     }
 
     private fun buildAddCard() {
@@ -703,7 +970,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun addInfo(): String {
-        if (pending.isEmpty()) return ""
+        val statLine = if (statEdits.isEmpty()) "" else "\n\n" + t(
+            "Statistik diedit: ${statEdits.size} pemain",
+            "Stats edited: ${statEdits.size} players"
+        )
+        if (pending.isEmpty()) return statLine
         val sb = StringBuilder("\n\n" + t("Pemain baru:", "New players:"))
         pending.forEach {
             val shirtStr = if (it.shirt > 0) "#${it.shirt}" else "auto"
@@ -715,7 +986,7 @@ class MainActivity : ComponentActivity() {
         if (fees > 0) {
             sb.append("\n" + t("Total €${money(fees)}M dipotong dari budget transfer.", "Total €${money(fees)}M is taken from the transfer budget."))
         }
-        return sb.toString()
+        return sb.toString() + statLine
     }
 
     // Writes the queued players into the save: a cloned game-player row, a squad slot,
@@ -1260,7 +1531,11 @@ class MainActivity : ComponentActivity() {
             if (sb.isNotEmpty()) return sb.toString()
         }
         return listOf(
-            "v1.7.3  •  ${t("terbaru", "latest")}" to t(
+            "v1.8  •  ${t("terbaru", "latest")}" to t(
+                "• Statistik pemain: edit atribut pemain skuad satu per satu atau set semua sekaligus (nilai di atas 99 juga bisa)",
+                "• Player stats: edit the attributes of your squad players one by one or set them all at once (values above 99 allowed)"
+            ),
+            "v1.7.3" to t(
                 "• Bisa membuka save dari perangkat lain: data finance/klub yang hilang tidak lagi menggagalkan import\n• Pesan error sekarang menyebut apa yang kurang di save",
                 "• Saves from other devices can be opened: missing finance/club data no longer blocks the import\n• The error message now says what is missing in the save"
             ),
@@ -1327,6 +1602,7 @@ class MainActivity : ComponentActivity() {
         searchInput = null
         resultsBox = null
         queueBox = null
+        statsBox = null
         anims.forEach { it.cancel() }
         anims.clear()
 
@@ -1481,6 +1757,7 @@ class MainActivity : ComponentActivity() {
             )
         }
 
+        if (showStatsCard()) buildStatsCard()
         if (showAddCard()) buildAddCard()
 
         // Actions
@@ -1825,6 +2102,9 @@ class MainActivity : ComponentActivity() {
             statusKey = "loaded"
             statusArg = ""
             pending.clear()
+            statEdits.clear()
+            loadSquadPlayers(parsed)
+            refreshStats()
             refreshQueue()
             refreshState()
             startIndexing()
@@ -1842,6 +2122,9 @@ class MainActivity : ComponentActivity() {
             hasSave = false
             hasCoach = false
             coach = null
+            statEdits.clear()
+            squadPlayers = emptyList()
+            refreshStats()
             editorEnabled = false
             pending.clear()
             indexGen++
@@ -1990,6 +2273,7 @@ class MainActivity : ComponentActivity() {
                 setLedgerTotal(arr, "europe", read("rev_europe"))
             }
             if (adds.isNotEmpty()) applyAdds(parsed, adds, arr)
+            val statsDone = applyStatEdits(parsed)
 
             val meta = parsed.getJSONObject("meta")
             if (finEdit) {
@@ -2008,10 +2292,15 @@ class MainActivity : ComponentActivity() {
             statusArg = uri.lastPathSegment ?: ""
             if (adds.isNotEmpty()) {
                 pending.clear()
-                put("club_budget", budgetOut)
+                if (finEdit) put("club_budget", budgetOut)
                 playerIndex = null
                 startIndexing()
                 refreshQueue()
+            }
+            if (statsDone > 0 || adds.isNotEmpty()) {
+                statEdits.clear()
+                loadSquadPlayers(parsed)
+                refreshStats()
             }
             refreshState()
             Toast.makeText(
