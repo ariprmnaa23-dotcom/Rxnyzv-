@@ -39,7 +39,7 @@ import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 import kotlin.math.max
 
-private const val APP_VERSION = "1.9"
+private const val APP_VERSION = "1.9.1"
 
 // Remote config: edit config.json in the GitHub repo and every installed app picks it up.
 private const val CONFIG_URL = "https://raw.githubusercontent.com/ariprmnaa23-dotcom/Rxnyzv-/main/config.json"
@@ -204,6 +204,8 @@ class MainActivity : ComponentActivity() {
     private var statsBox: LinearLayout? = null
     private var squadState: LinkedHashMap<Long, Int>? = null
     private var squadDirty = false
+    private val lineupCards = ArrayList<Long>()
+    private val replacedBy = HashMap<Long, Long>()
     private var squadBox: LinearLayout? = null
     private var worldKey = ""
     private var finOk = false
@@ -434,8 +436,29 @@ class MainActivity : ComponentActivity() {
     }
 
     // ---------- Squad manager (the game accepts at most SQUAD_MAX players in the squad list) ----------
+    // The lineup lives in match_plan_settings.order: slot -> index into player_list (255 = empty).
+    private fun readLineup(root: JSONObject): List<Long> {
+        val out = ArrayList<Long>()
+        try {
+            val row = root.getJSONObject("tables").getJSONObject("squads").getJSONArray("rows").getJSONArray(0)
+            val sd = JSONObject(row.getString(1)).getJSONObject("squad_data")
+            val pl = sd.getJSONArray("player_list")
+            val order = sd.getJSONObject("squad_gameplan").getJSONObject("match_plan_settings").getJSONArray("order")
+            for (i in 0 until order.length()) {
+                val idx = order.optInt(i, 255)
+                out.add(if (idx in 0 until pl.length()) pl.getJSONObject(idx).getJSONObject("gameplayer_id").getLong("id") else 0L)
+            }
+        } catch (e: Exception) {
+            out.clear()
+        }
+        return out
+    }
+
     private fun loadSquadState(root: JSONObject) {
         squadDirty = false
+        replacedBy.clear()
+        lineupCards.clear()
+        lineupCards.addAll(readLineup(root))
         squadState = try {
             val row = root.getJSONObject("tables").getJSONObject("squads").getJSONArray("rows").getJSONArray(0)
             val pl = JSONObject(row.getString(1)).getJSONObject("squad_data").getJSONArray("player_list")
@@ -592,28 +615,36 @@ class MainActivity : ComponentActivity() {
         val st = squadState ?: return
         val slot = st.remove(outgoing) ?: return
         st[incoming] = slot
+        replacedBy[outgoing] = incoming
         squadDirty = true
         refreshSquad()
         Toast.makeText(this, t("Skuad diubah. Tekan Export untuk menyimpan.", "Squad changed. Press Export to save."), Toast.LENGTH_SHORT).show()
     }
 
+    // Keeps the players the lineup uses first (starters, then bench), so the lineup is not broken.
     private fun trimSquad() {
         val st = squadState ?: return
         val info = squadPlayers.associateBy { it.card }
-        val nm = LinkedHashMap<Long, Int>()
-        st.entries.filter { it.value in 1..SQUAD_MAX }.sortedBy { it.value }.take(SQUAD_MAX).forEach { nm[it.key] = it.value }
-        val rest = st.keys.filter { it !in nm }.sortedByDescending { info[it]?.ovr ?: 0 }
-        for (c in rest) {
-            if (nm.size >= SQUAD_MAX) break
-            val u = (1..SQUAD_MAX).firstOrNull { it !in nm.values } ?: break
-            nm[c] = u
+        val keep = LinkedHashSet<Long>()
+        for (c in lineupCards) {
+            if (keep.size >= SQUAD_MAX) break
+            if (c != 0L && c in st) keep.add(c)
         }
+        val rest = st.entries.sortedBy { it.value }.map { it.key }.filter { it !in keep }
+            .sortedByDescending { info[it]?.ovr ?: 0 }
+        for (c in rest) {
+            if (keep.size >= SQUAD_MAX) break
+            keep.add(c)
+        }
+        val nm = LinkedHashMap<Long, Int>()
+        var n = 1
+        keep.forEach { nm[it] = n++ }
         squadState = nm
         squadDirty = true
         refreshSquad()
     }
 
-    // Rewrites squads[0].squad_data.player_list (and each player's uniform_number) from the edited squad state.
+    // Rewrites player_list (contiguous slots 1..n) and the lineup order so every slot keeps its player.
     private fun applySquadState(root: JSONObject) {
         val st = squadState ?: return
         if (!squadDirty) return
@@ -621,6 +652,42 @@ class MainActivity : ComponentActivity() {
             t("Skuad lebih dari $SQUAD_MAX pemain.", "The squad has more than $SQUAD_MAX players.")
         }
         val tables = root.getJSONObject("tables")
+        val row = tables.getJSONObject("squads").getJSONArray("rows").getJSONArray(0)
+        val sq = JSONObject(row.getString(1))
+        val sd = sq.getJSONObject("squad_data")
+        val oldList = sd.getJSONArray("player_list")
+        val oldCards = ArrayList<Long>()
+        for (i in 0 until oldList.length()) oldCards.add(oldList.getJSONObject(i).getJSONObject("gameplayer_id").getLong("id"))
+        val mps = sd.getJSONObject("squad_gameplan").getJSONObject("match_plan_settings")
+        val order = mps.getJSONArray("order")
+
+        val newCards = st.entries.sortedBy { it.value }.map { it.key }
+        val newIndex = HashMap<Long, Int>()
+        newCards.forEachIndexed { i, c -> newIndex[c] = i }
+
+        // Rebuild the lineup: each slot keeps its player (following swaps), unplaced players fill empty slots.
+        val newOrder = IntArray(order.length()) { 255 }
+        val placed = HashSet<Long>()
+        for (slot in 0 until order.length()) {
+            val oi = order.optInt(slot, 255)
+            if (oi !in oldCards.indices) continue
+            var card = oldCards[oi]
+            var guard = 0
+            while (card !in newIndex && replacedBy.containsKey(card) && guard < 60) {
+                card = replacedBy[card]!!
+                guard++
+            }
+            val ni = newIndex[card]
+            if (ni != null && placed.add(card)) newOrder[slot] = ni
+        }
+        for (c in newCards) {
+            if (c in placed) continue
+            val free = newOrder.indices.firstOrNull { newOrder[it] == 255 } ?: break
+            newOrder[free] = newIndex[c]!!
+            placed.add(c)
+        }
+        for (i in newOrder.indices) order.put(i, newOrder[i])
+
         val rows = tables.getJSONObject("gameplayers").getJSONArray("rows")
         val serials = HashMap<Long, Long>()
         for (i in 0 until rows.length()) {
@@ -628,24 +695,22 @@ class MainActivity : ComponentActivity() {
             val card = r.getLong(0)
             serials[card] = r.getLong(1)
             val j = JSONObject(r.getString(2))
-            val want = st[card] ?: 0
+            val want = (newIndex[card] ?: -1) + 1
             if (j.optInt("uniform_number", 0) != want) {
                 j.put("uniform_number", want)
                 r.put(2, j.toString())
             }
         }
-        val row = tables.getJSONObject("squads").getJSONArray("rows").getJSONArray(0)
-        val sq = JSONObject(row.getString(1))
         val list = JSONArray()
-        st.entries.sortedBy { it.value }.forEach { (card, u) ->
-            val serial = serials[card] ?: return@forEach
+        newCards.forEachIndexed { i, card ->
+            val serial = serials[card] ?: return@forEachIndexed
             list.put(
                 JSONObject()
                     .put("gameplayer_id", JSONObject().put("id", card).put("serial", serial))
-                    .put("uniform_number", u)
+                    .put("uniform_number", i + 1)
             )
         }
-        sq.getJSONObject("squad_data").put("player_list", list)
+        sd.put("player_list", list)
         row.put(1, sq.toString())
     }
 
@@ -1120,7 +1185,6 @@ class MainActivity : ComponentActivity() {
             ),
             lp(bottom = 6)
         )
-        box.addView(shirtIn)
         box.addView(variantIn)
         box.addView(
             tv(
@@ -1298,9 +1362,7 @@ class MainActivity : ComponentActivity() {
             val card = if (a.variant > 0L) a.variant else baseCard
             if (baseCard == 0L || card == 0L || owned.contains(card) || owned.contains(baseCard)) continue
             // The game accepts at most SQUAD_MAX players in the squad list; extra players are owned but kept outside it.
-            val shirt = if (plist.length() >= SQUAD_MAX) 0
-            else if (a.shirt in 1..SQUAD_MAX && a.shirt !in used) a.shirt
-            else (1..SQUAD_MAX).firstOrNull { it !in used } ?: 0
+            val shirt = if (plist.length() >= SQUAD_MAX) 0 else plist.length() + 1
             val serial = ++maxSerial
 
             // Template: same position, then same group, then highest overall.
@@ -1763,7 +1825,11 @@ class MainActivity : ComponentActivity() {
             if (sb.isNotEmpty()) return sb.toString()
         }
         return listOf(
-            "v1.9  •  ${t("terbaru", "latest")}" to t(
+            "v1.9.1  •  ${t("terbaru", "latest")}" to t(
+                "• Kelola Skuad: susunan pemain inti dan cadangan sekarang ikut terjaga saat menukar, mengeluarkan, atau merapikan skuad (sebelumnya formasi bisa kosong)\n• Slot skuad pemain baru dipilih otomatis",
+                "• Manage Squad: the starting XI and bench are now preserved when swapping, removing or trimming the squad (the lineup could end up empty before)\n• The squad slot of a new player is chosen automatically"
+            ),
+            "v1.9" to t(
                 "• Kelola Skuad: game hanya menerima $SQUAD_MAX pemain di skuad. Tukar pemain skuad dengan pemain di luar skuad, keluarkan, atau Rapikan ke $SQUAD_MAX\n• Tambah Pemain otomatis menaruh pemain di luar skuad kalau skuad sudah penuh\n• Export diblokir kalau skuad lebih dari $SQUAD_MAX (penyebab error masuk match)",
                 "• Manage Squad: the game accepts only $SQUAD_MAX players in the squad. Swap squad players with ones outside, remove, or Trim to $SQUAD_MAX\n• Add Player puts players outside the squad automatically when it is full\n• Export is blocked if the squad has more than $SQUAD_MAX (the cause of the match-start error)"
             ),
