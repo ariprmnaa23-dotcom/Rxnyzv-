@@ -39,7 +39,7 @@ import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 import kotlin.math.max
 
-private const val APP_VERSION = "1.7.1"
+private const val APP_VERSION = "1.7.2"
 
 // Remote config: edit config.json in the GitHub repo and every installed app picks it up.
 private const val CONFIG_URL = "https://raw.githubusercontent.com/ariprmnaa23-dotcom/Rxnyzv-/main/config.json"
@@ -285,7 +285,7 @@ class MainActivity : ComponentActivity() {
         val card: Long
     )
 
-    private class Pending(val rec: PRec, val shirt: Int, val fee: Double)
+    private class Pending(val rec: PRec, val shirt: Int, val fee: Double, val variant: Long = 0L)
 
     private var playerIndex: List<PRec>? = null
     private var indexGen = 0
@@ -611,14 +611,34 @@ class MainActivity : ComponentActivity() {
             tv("${r.clubName}  •  ID ${r.pid}", 11f, C_MUTED).apply { gravity = Gravity.CENTER },
             lp(bottom = 8)
         )
+        val variantIn = EditText(this).apply {
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+            setSingleLine(true)
+            hint = t("ID kartu varian, mis. Big Time (opsional)", "Variant card ID, e.g. Big Time (optional)")
+        }
         box.addView(shirtIn)
+        box.addView(variantIn)
+        box.addView(
+            tv(
+                t(
+                    "Isi hanya jika pemain ini punya kartu varian lain. ID harus ada di game, kalau tidak game bisa error.",
+                    "Fill only if this player has another card version. The ID must exist in the game, otherwise the game may error."
+                ),
+                10f, C_MUTED_DIM
+            ),
+            lp(top = 4)
+        )
         box.addView(paid)
         android.app.AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
             .setTitle("${r.name}  •  ${r.pos} ${r.ovr}")
             .setView(box)
             .setPositiveButton(t("Tambah", "Add")) { _, _ ->
                 val shirt = shirtIn.text.toString().trim().toIntOrNull() ?: 0
+                val vText = variantIn.text.toString().trim()
+                val variant = vText.toLongOrNull() ?: 0L
                 when {
+                    vText.isNotEmpty() && (variant < 100000L || variant == r.card) ->
+                        Toast.makeText(this, t("ID kartu varian tidak valid", "Invalid variant card ID"), Toast.LENGTH_SHORT).show()
                     shirtIn.text.isNotBlank() && shirt !in 1..99 ->
                         Toast.makeText(this, t("Nomor jersey harus 1–99", "Shirt number must be 1–99"), Toast.LENGTH_SHORT).show()
                     shirt > 0 && pending.any { it.shirt == shirt } ->
@@ -626,7 +646,7 @@ class MainActivity : ComponentActivity() {
                     pending.any { it.rec.card == r.card } ->
                         Toast.makeText(this, t("Pemain sudah ada di antrian", "Player is already queued"), Toast.LENGTH_SHORT).show()
                     else -> {
-                        pending.add(Pending(r, shirt, if (paid.isChecked) r.value else 0.0))
+                        pending.add(Pending(r, shirt, if (paid.isChecked) r.value else 0.0, variant))
                         refreshQueue()
                         refreshResults()
                         Toast.makeText(this, t("Masuk antrian. Tekan Export untuk menyimpan.", "Queued. Press Export to save."), Toast.LENGTH_SHORT).show()
@@ -662,6 +682,7 @@ class MainActivity : ComponentActivity() {
         val text = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         text.addView(tv(p.rec.name, 14f, C_TEXT, "sans-serif-medium"), lp())
         text.addView(tv("$shirtStr • $feeStr", 11f, C_MUTED), lp(top = 2))
+        if (p.variant > 0) text.addView(tv(t("Kartu varian ${p.variant}", "Variant card ${p.variant}"), 10f, C_MUTED_DIM), lp(top = 2))
         row.addView(text, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         val x = tv("✕", 18f, C_ERR).apply {
             setPadding(dp(14), dp(6), dp(14), dp(6))
@@ -681,7 +702,8 @@ class MainActivity : ComponentActivity() {
         pending.forEach {
             val shirtStr = if (it.shirt > 0) "#${it.shirt}" else "auto"
             val feeStr = if (it.fee > 0) "€${money(it.fee)}M" else t("gratis", "free")
-            sb.append("\n• ${it.rec.name} ($shirtStr) • $feeStr")
+            val vStr = if (it.variant > 0) " • card ${it.variant}" else ""
+            sb.append("\n• ${it.rec.name} ($shirtStr) • $feeStr$vStr")
         }
         val fees = pending.sumOf { it.fee }
         if (fees > 0) {
@@ -760,8 +782,9 @@ class MainActivity : ComponentActivity() {
             }
             val players = fileObj.optJSONObject("players") ?: continue
             val rec = players.optJSONObject(a.rec.pid) ?: continue
-            val card = rec.optLong("card", 0L)
-            if (card == 0L || owned.contains(card)) continue
+            val baseCard = rec.optLong("card", 0L)
+            val card = if (a.variant > 0L) a.variant else baseCard
+            if (baseCard == 0L || card == 0L || owned.contains(card) || owned.contains(baseCard)) continue
             val shirt = if (a.shirt in 1..99 && a.shirt !in used) {
                 a.shirt
             } else {
@@ -809,6 +832,7 @@ class MainActivity : ComponentActivity() {
             val fromClub = rec.optInt("club", 0)
             val moved = JSONObject(rec.toString())
             moved.put("club", team)
+            if (a.variant > 0L) moved.put("card", card)
             moved.put("src", "t")
             moved.put("shirt", shirt)
             moved.put("moved", date)
@@ -1226,7 +1250,11 @@ class MainActivity : ComponentActivity() {
             if (sb.isNotEmpty()) return sb.toString()
         }
         return listOf(
-            "v1.7.1  •  ${t("terbaru", "latest")}" to t(
+            "v1.7.2  •  ${t("terbaru", "latest")}" to t(
+                "• Tambah Pemain: bisa pakai ID kartu varian (mis. Big Time) untuk pemain yang dipilih",
+                "• Add Player: you can use a variant card ID (e.g. Big Time) for the selected player"
+            ),
+            "v1.7.1" to t(
                 "• Tambah Pemain: semua pemain di database save sekarang muncul di daftar, termasuk yang belum punya ID kartu (ditandai, belum bisa ditambah)\n• Hasil pencarian tidak dibatasi 20 lagi: ada tombol Tampilkan lebih banyak dan jumlah hasil",
                 "• Add Player: every player in the save's database now appears in the list, including those without a card ID (marked, cannot be added yet)\n• Search results are no longer capped at 20: a Show more button and a result count were added"
             ),
