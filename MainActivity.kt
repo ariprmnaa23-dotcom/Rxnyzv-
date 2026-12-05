@@ -39,7 +39,7 @@ import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 import kotlin.math.max
 
-private const val APP_VERSION = "1.7.2"
+private const val APP_VERSION = "1.7.3"
 
 // Remote config: edit config.json in the GitHub repo and every installed app picks it up.
 private const val CONFIG_URL = "https://raw.githubusercontent.com/ariprmnaa23-dotcom/Rxnyzv-/main/config.json"
@@ -152,6 +152,10 @@ private fun applyTheme(theme: JSONObject?) {
 // Largest integer a double (and JSON in JS) represents exactly.
 private const val MAX_WALLET = 9007199254740991.0
 private const val INT_LIMIT = 2147483647.0
+private val FIN_KEYS = listOf(
+    "club_budget", "wage_cap", "payroll", "wage_alloc", "ops",
+    "rev_tv", "rev_matchday", "rev_sponsor", "rev_europe"
+)
 private val COACH_KEYS = listOf("coach_name", "coach_wallet", "coach_coaching", "coach_negotiation", "coach_youth", "coach_management")
 
 class MainActivity : ComponentActivity() {
@@ -161,6 +165,8 @@ class MainActivity : ComponentActivity() {
     private var club: JSONObject? = null
     private var ledger: JSONArray? = null
     private var coach: JSONObject? = null
+    private var worldKey = ""
+    private var finOk = false
     private var teamId = ""
     private var compId = ""
     private var teamName = "Unknown club"
@@ -742,8 +748,10 @@ class MainActivity : ComponentActivity() {
         val used = HashSet<Int>()
         for (i in 0 until plist.length()) used.add(plist.getJSONObject(i).optInt("uniform_number", 0))
 
-        val v1 = JSONObject(meta.getString("iml_world_v1"))
-        val v1p = v1.getJSONObject("players")
+        val worldObj = world
+        val v1 = if (worldKey == "iml_world_v1" && worldObj != null) worldObj
+        else JSONObject(meta.optString("iml_world_v1").ifBlank { "{\"players\":{},\"clubs\":{}}" })
+        val v1p = v1.optJSONObject("players") ?: JSONObject().also { v1.put("players", it) }
         val v1c = v1.optJSONObject("clubs")
 
         // Owned players that can be cloned as a template.
@@ -769,7 +777,7 @@ class MainActivity : ComponentActivity() {
         require(tmpls.isNotEmpty()) { t("Tidak ada pemain acuan di skuad.", "No reference player in the squad.") }
 
         val fileObjs = LinkedHashMap<String, JSONObject>()
-        val mk = JSONObject(meta.getString("iml_market_v1"))
+        val mk = JSONObject(meta.optString("iml_market_v1").ifBlank { "{}" })
         val signed = mk.optJSONArray("signed") ?: JSONArray().also { mk.put("signed", it) }
         val nowIso = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).apply {
             timeZone = TimeZone.getTimeZone("UTC")
@@ -778,7 +786,9 @@ class MainActivity : ComponentActivity() {
 
         for (a in adds) {
             val fileObj = fileObjs.getOrPut(a.rec.file) {
-                if (a.rec.file == "iml_world_v1") v1 else JSONObject(meta.getString(a.rec.file))
+                if (a.rec.file == "iml_world_v1") v1
+                else if (a.rec.file == worldKey && worldObj != null) worldObj
+                else JSONObject(meta.getString(a.rec.file))
             }
             val players = fileObj.optJSONObject("players") ?: continue
             val rec = players.optJSONObject(a.rec.pid) ?: continue
@@ -1250,7 +1260,11 @@ class MainActivity : ComponentActivity() {
             if (sb.isNotEmpty()) return sb.toString()
         }
         return listOf(
-            "v1.7.2  •  ${t("terbaru", "latest")}" to t(
+            "v1.7.3  •  ${t("terbaru", "latest")}" to t(
+                "• Bisa membuka save dari perangkat lain: data finance/klub yang hilang tidak lagi menggagalkan import\n• Pesan error sekarang menyebut apa yang kurang di save",
+                "• Saves from other devices can be opened: missing finance/club data no longer blocks the import\n• The error message now says what is missing in the save"
+            ),
+            "v1.7.2" to t(
                 "• Tambah Pemain: bisa pakai ID kartu varian (mis. Big Time) untuk pemain yang dipilih",
                 "• Add Player: you can use a variant card ID (e.g. Big Time) for the selected player"
             ),
@@ -1583,6 +1597,10 @@ class MainActivity : ComponentActivity() {
 
         setEditorEnabled(editorEnabled)
         setCoachEnabled(editorEnabled && hasCoach)
+        if (hasSave && !finOk) FIN_KEYS.forEach {
+            fields[it]?.isEnabled = false
+            fields[it]?.alpha = 0.45f
+        }
         searchInput?.isEnabled = editorEnabled
         searchInput?.alpha = if (editorEnabled) 1f else 0.45f
     }
@@ -1713,33 +1731,72 @@ class MainActivity : ComponentActivity() {
             val newTeamId = summary.opt("team").toString()
             val newCompId = summary.opt("comp").toString()
             val financeText = meta.optString("iml_finance_v1")
-            val worldText = meta.optString("iml_world_lg_$newCompId")
-            require(financeText.isNotBlank() && worldText.isNotBlank()) {
-                t("Data finance/world league tidak ditemukan.", "Finance/world league data not found.")
+            val f: JSONObject? = try {
+                if (financeText.isNotBlank()) JSONObject(financeText) else null
+            } catch (e: Exception) {
+                null
             }
-            val f = JSONObject(financeText)
-            val w = JSONObject(worldText)
-            val clubs = w.getJSONObject("clubs")
-            val c = clubs.getJSONObject(newTeamId)
+            // The club's world file is normally iml_world_lg_<comp>; other saves keep it elsewhere, so look further.
+            var w: JSONObject? = null
+            var c: JSONObject? = null
+            var foundKey = ""
+            val candidates = ArrayList<String>()
+            candidates.add("iml_world_lg_$newCompId")
+            candidates.add("iml_world_v1")
+            meta.keys().forEach { if (it.startsWith("iml_world_lg_")) candidates.add(it) }
+            for (key in candidates.distinct()) {
+                val text = meta.optString(key)
+                if (text.isBlank()) continue
+                try {
+                    val ww = JSONObject(text)
+                    val cc = ww.optJSONObject("clubs")?.optJSONObject(newTeamId)
+                    if (cc != null) {
+                        w = ww
+                        c = cc
+                        foundKey = key
+                        break
+                    }
+                } catch (e: Exception) {
+                    // try the next file
+                }
+            }
+            val hasCoachData = meta.optString("iml_coach_v1").isNotBlank()
+            require(f != null || c != null || hasCoachData) {
+                val have = ArrayList<String>().apply { meta.keys().forEach { add(it) } }.sorted().take(14).joinToString(", ")
+                t(
+                    "Save ini tidak punya data finance, klub, maupun pelatih yang dikenali. Team $newTeamId, comp $newCompId. Key meta: $have",
+                    "This save has no recognizable finance, club or coach data. Team $newTeamId, comp $newCompId. Meta keys: $have"
+                )
+            }
+            val finUsable = f != null && c != null
 
             teamId = newTeamId
             compId = newCompId
+            worldKey = foundKey
+            finOk = finUsable
             rootJson = parsed
             finance = f
             world = w
             club = c
-            ledger = f.optJSONArray("ledger") ?: JSONArray()
-            teamName = c.optString("name", summary.optString("team_name", "Unknown club"))
+            ledger = f?.optJSONArray("ledger") ?: JSONArray()
+            teamName = c?.optString("name", "")?.takeIf { it.isNotBlank() }
+                ?: summary.optString("team_name", "Unknown club")
 
-            put("club_budget", f.optDouble("budget", c.optDouble("budget", 0.0)))
-            put("wage_cap", c.optDouble("wage_cap", 0.0))
-            put("payroll", c.optDouble("payroll", 0.0))
-            put("wage_alloc", f.optDouble("wage_alloc", 0.0))
-            put("ops", f.optDouble("ops", 0.0))
-            put("rev_tv", sumLedger("tv"))
-            put("rev_matchday", sumLedger("matchday"))
-            put("rev_sponsor", sumLedger("sponsor"))
-            put("rev_europe", sumLedger("europe"))
+            if (finUsable) {
+                val ff = f!!
+                val cc = c!!
+                put("club_budget", ff.optDouble("budget", cc.optDouble("budget", 0.0)))
+                put("wage_cap", cc.optDouble("wage_cap", 0.0))
+                put("payroll", cc.optDouble("payroll", 0.0))
+                put("wage_alloc", ff.optDouble("wage_alloc", 0.0))
+                put("ops", ff.optDouble("ops", 0.0))
+                put("rev_tv", sumLedger("tv"))
+                put("rev_matchday", sumLedger("matchday"))
+                put("rev_sponsor", sumLedger("sponsor"))
+                put("rev_europe", sumLedger("europe"))
+            } else {
+                FIN_KEYS.forEach { fields[it]?.setText("") }
+            }
 
             val coachText = meta.optString("iml_coach_v1")
             val co: JSONObject? = try {
@@ -1771,7 +1828,15 @@ class MainActivity : ComponentActivity() {
             refreshQueue()
             refreshState()
             startIndexing()
-            Toast.makeText(this, t("Save berhasil diimport", "Save imported"), Toast.LENGTH_SHORT).show()
+            Toast.makeText(
+                this,
+                if (finUsable) t("Save berhasil diimport", "Save imported")
+                else t(
+                    "Save diimport, tapi tanpa data finance/klub. Hanya pelatih dan Tambah Pemain yang bisa dipakai.",
+                    "Save imported, but without finance/club data. Only the coach and Add Player can be used."
+                ),
+                Toast.LENGTH_LONG
+            ).show()
         } catch (e: Exception) {
             rootJson = null
             hasSave = false
@@ -1817,7 +1882,7 @@ class MainActivity : ComponentActivity() {
     private fun preview() {
         try {
             val withCoach = coach != null && coachUi()
-            val lines = listOf(
+            val lines = (if (!finOk) emptyList() else listOf(
                 "${t("Transfer budget klub", "Club transfer budget")}: €${read("club_budget")}M",
                 "${t("Batas gaji mingguan", "Weekly wage cap")}: €${read("wage_cap")}K",
                 "Payroll: €${read("payroll")}K",
@@ -1827,7 +1892,7 @@ class MainActivity : ComponentActivity() {
                 "Sponsor: €${read("rev_sponsor")}M",
                 "${t("Bonus Eropa", "European bonus")}: €${read("rev_europe")}M",
                 "${t("Operasional", "Operations")}: €${read("ops")}M"
-            ) + if (withCoach) listOf(
+            )) + if (withCoach) listOf(
                 "${t("Dompet pelatih", "Coach wallet")}: €${read("coach_wallet")}",
                 "Coaching: ${read("coach_coaching")}",
                 "Negotiation: ${read("coach_negotiation")}",
@@ -1858,20 +1923,22 @@ class MainActivity : ComponentActivity() {
     private fun writeSave(uri: Uri) {
         try {
             val parsed = rootJson ?: error(t("Import save terlebih dahulu", "Import a save first"))
-            val f = finance ?: error(t("Finance tidak tersedia", "Finance data unavailable"))
-            val w = world ?: error(t("World data tidak tersedia", "World data unavailable"))
-            val c = club ?: error(t("Data klub tidak tersedia", "Club data unavailable"))
+            val f = finance
+            val w = world
+            val c = club
             val arr = ledger ?: JSONArray()
+            val finEdit = finOk && f != null && c != null
 
-            val budget = read("club_budget")
-            val cap = read("wage_cap")
-            val payrollValue = read("payroll")
-            val allocation = read("wage_alloc")
+            val budget = if (finEdit) read("club_budget") else 0.0
+            val cap = if (finEdit) read("wage_cap") else 0.0
+            val payrollValue = if (finEdit) read("payroll") else 0.0
+            val allocation = if (finEdit) read("wage_alloc") else 0.0
             require(budget >= 0 && cap >= 0 && payrollValue >= 0 && allocation >= 0) {
                 t("Nilai keuangan tidak boleh negatif.", "Finance values must not be negative.")
             }
 
-            val adds = pending.toList()
+            // Without finance data nothing can be paid for, so queued players are added for free.
+            val adds = if (finEdit) pending.toList() else pending.map { Pending(it.rec, it.shirt, 0.0, it.variant) }
             val fees = adds.sumOf { it.fee }
             val budgetOut = if (fees > 0) Math.round((budget - fees) * 10.0) / 10.0 else budget
             require(budgetOut >= 0) {
@@ -1909,22 +1976,26 @@ class MainActivity : ComponentActivity() {
                 putNum(wallet, "balance_eur", walletValue)
             }
 
-            c.put("budget", budgetOut)
-            f.put("budget", budgetOut)
-            c.put("wage_cap", cap)
-            c.put("payroll", payrollValue)
-            f.put("wage_alloc", allocation)
-            f.put("ops", read("ops"))
+            if (finEdit) {
+                c!!.put("budget", budgetOut)
+                f!!.put("budget", budgetOut)
+                c.put("wage_cap", cap)
+                c.put("payroll", payrollValue)
+                f.put("wage_alloc", allocation)
+                f.put("ops", read("ops"))
 
-            setLedgerTotal(arr, "tv", read("rev_tv"))
-            setLedgerTotal(arr, "matchday", read("rev_matchday"))
-            setLedgerTotal(arr, "sponsor", read("rev_sponsor"))
-            setLedgerTotal(arr, "europe", read("rev_europe"))
+                setLedgerTotal(arr, "tv", read("rev_tv"))
+                setLedgerTotal(arr, "matchday", read("rev_matchday"))
+                setLedgerTotal(arr, "sponsor", read("rev_sponsor"))
+                setLedgerTotal(arr, "europe", read("rev_europe"))
+            }
             if (adds.isNotEmpty()) applyAdds(parsed, adds, arr)
 
             val meta = parsed.getJSONObject("meta")
-            meta.put("iml_finance_v1", f.toString())
-            meta.put("iml_world_lg_$compId", w.toString())
+            if (finEdit) {
+                meta.put("iml_finance_v1", f!!.toString())
+                if (w != null && worldKey.isNotEmpty()) meta.put(worldKey, w.toString())
+            }
             if (co != null) meta.put("iml_coach_v1", co.toString())
 
             val out = ByteArrayOutputStream()
