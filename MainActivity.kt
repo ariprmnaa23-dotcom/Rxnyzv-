@@ -39,7 +39,7 @@ import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 import kotlin.math.max
 
-private const val APP_VERSION = "1.8"
+private const val APP_VERSION = "1.9"
 
 // Remote config: edit config.json in the GitHub repo and every installed app picks it up.
 private const val CONFIG_URL = "https://raw.githubusercontent.com/ariprmnaa23-dotcom/Rxnyzv-/main/config.json"
@@ -183,6 +183,7 @@ private val STAT_GROUPS: List<Triple<String, String, List<StatSlot>>> = listOf(
 )
 private val ALL_STAT_SLOTS: List<Int> = STAT_GROUPS.flatMap { g -> g.third.map { it.idx } }
 private const val STAT_MAX = 255
+private const val SQUAD_MAX = 23
 
 private val FIN_KEYS = listOf(
     "club_budget", "wage_cap", "payroll", "wage_alloc", "ops",
@@ -201,6 +202,9 @@ class MainActivity : ComponentActivity() {
     private var squadPlayers: List<SquadP> = emptyList()
     private val statEdits = HashMap<Long, HashMap<Int, Int>>()
     private var statsBox: LinearLayout? = null
+    private var squadState: LinkedHashMap<Long, Int>? = null
+    private var squadDirty = false
+    private var squadBox: LinearLayout? = null
     private var worldKey = ""
     private var finOk = false
     private var teamId = ""
@@ -338,6 +342,7 @@ class MainActivity : ComponentActivity() {
     private var resultsBox: LinearLayout? = null
     private var queueBox: LinearLayout? = null
 
+    private fun showSquadCard(): Boolean = cfg?.optBoolean("show_squad", true) ?: true
     private fun showStatsCard(): Boolean = cfg?.optBoolean("show_stats", true) ?: true
     private fun showAddCard(): Boolean = cfg?.optBoolean("show_add_player", true) ?: true
 
@@ -426,6 +431,222 @@ class MainActivity : ComponentActivity() {
             }
         }
         return byCard.values.toList() + noCard
+    }
+
+    // ---------- Squad manager (the game accepts at most SQUAD_MAX players in the squad list) ----------
+    private fun loadSquadState(root: JSONObject) {
+        squadDirty = false
+        squadState = try {
+            val row = root.getJSONObject("tables").getJSONObject("squads").getJSONArray("rows").getJSONArray(0)
+            val pl = JSONObject(row.getString(1)).getJSONObject("squad_data").getJSONArray("player_list")
+            val m = LinkedHashMap<Long, Int>()
+            for (i in 0 until pl.length()) {
+                val e = pl.getJSONObject(i)
+                m[e.getJSONObject("gameplayer_id").getLong("id")] = e.optInt("uniform_number", 0)
+            }
+            m
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun squadName(card: Long): String {
+        val p = squadPlayers.firstOrNull { it.card == card } ?: return "Card $card"
+        return "${p.name} (${p.pos.ifBlank { "?" }} ${p.ovr})"
+    }
+
+    private fun buildSquadCard() {
+        addSection(t("👥  KELOLA SKUAD", "👥  MANAGE SQUAD"), C_BLUE)
+        currentCard.addView(
+            tv(
+                t(
+                    "Game hanya menerima $SQUAD_MAX pemain di daftar skuad. Pemain lain tetap milik lu (di luar skuad) dan bisa ditukar ke sini.",
+                    "The game accepts only $SQUAD_MAX players in the squad list. Other players stay yours (outside the squad) and can be swapped in here."
+                ),
+                12f, C_MUTED_DIM
+            ),
+            lp(top = 4)
+        )
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        squadBox = box
+        currentCard.addView(box, lp(top = 8))
+        refreshSquad()
+    }
+
+    private fun refreshSquad() {
+        val box = squadBox ?: return
+        box.removeAllViews()
+        val st = squadState
+        if (!hasSave || st == null) {
+            box.addView(tv(t("Import save untuk mengelola skuad.", "Import a save to manage the squad."), 12f, C_MUTED_DIM), lp(top = 4))
+            return
+        }
+        val over = st.size > SQUAD_MAX
+        box.addView(
+            tv(
+                "${st.size} / $SQUAD_MAX " + t("pemain di skuad", "players in squad"),
+                14f, if (over) C_ERR else C_OK, "sans-serif-medium"
+            ),
+            lp(top = 4)
+        )
+        if (over) {
+            box.addView(
+                tv(
+                    t(
+                        "Skuad melebihi $SQUAD_MAX, game akan gagal masuk match. Rapikan dulu sebelum export.",
+                        "The squad is over $SQUAD_MAX, the game will fail to start a match. Fix it before exporting."
+                    ),
+                    12f, C_ERR
+                ),
+                lp(top = 4)
+            )
+            box.addView(
+                button(t("🧹  Rapikan ke $SQUAD_MAX", "🧹  Trim to $SQUAD_MAX"), C_FIELD, C_ERR, C_FIELD_STROKE) { trimSquad() },
+                lp(top = 8)
+            )
+        }
+        fun addRow(card: Long, label: String, inSquad: Boolean) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(14), dp(10), dp(14), dp(10))
+                background = RippleDrawable(
+                    ColorStateList.valueOf(0x22FFFFFF),
+                    shape(C_FIELD, 12, C_FIELD_STROKE, 1),
+                    null
+                )
+                setOnClickListener { squadActions(card, inSquad) }
+            }
+            row.addView(
+                tv(label, 13f, if (inSquad) C_TEXT else C_MUTED),
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            )
+            row.addView(tv("›", 20f, C_MUTED_DIM))
+            box.addView(row, lp(top = 6))
+        }
+        st.entries.sortedBy { it.value }.forEach { (card, u) -> addRow(card, "#$u  ${squadName(card)}", true) }
+        val outside = squadPlayers.filter { it.card !in st }.sortedByDescending { it.ovr }
+        if (outside.isNotEmpty()) {
+            box.addView(
+                tv(t("DI LUAR SKUAD (${outside.size})", "OUTSIDE THE SQUAD (${outside.size})"), 11f, C_MUTED, "sans-serif-medium"),
+                lp(top = 14)
+            )
+            outside.forEach { addRow(it.card, squadName(it.card), false) }
+        }
+    }
+
+    private fun squadActions(card: Long, inSquad: Boolean) {
+        val st = squadState ?: return
+        val labels = ArrayList<String>()
+        val acts = ArrayList<() -> Unit>()
+        if (inSquad) {
+            labels.add(t("Tukar dengan pemain di luar skuad…", "Swap with a player outside the squad…"))
+            acts.add {
+                val outs = squadPlayers.filter { it.card !in st }.sortedByDescending { it.ovr }.map { it.card }
+                pickCard(t("Masuk menggantikan", "Comes in for") + " " + squadName(card), outs) { o -> swapSquad(o, card) }
+            }
+            labels.add(t("Keluarkan dari skuad", "Remove from the squad"))
+            acts.add {
+                st.remove(card)
+                squadDirty = true
+                refreshSquad()
+            }
+        } else {
+            if (st.size < SQUAD_MAX) {
+                labels.add(t("Masukkan ke skuad (slot kosong)", "Add to the squad (free slot)"))
+                acts.add {
+                    val u = (1..SQUAD_MAX).firstOrNull { it !in st.values } ?: 0
+                    if (u > 0) {
+                        st[card] = u
+                        squadDirty = true
+                        refreshSquad()
+                    }
+                }
+            }
+            labels.add(t("Tukar dengan pemain di skuad…", "Swap with a squad player…"))
+            acts.add {
+                val ins = st.entries.sortedBy { it.value }.map { it.key }
+                pickCard(t("Menggantikan siapa?", "Replace whom?") + " (" + squadName(card) + ")", ins) { i -> swapSquad(card, i) }
+            }
+        }
+        android.app.AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle(squadName(card))
+            .setItems(labels.toTypedArray()) { _, which -> acts[which]() }
+            .show()
+    }
+
+    private fun pickCard(title: String, cards: List<Long>, onPick: (Long) -> Unit) {
+        if (cards.isEmpty()) {
+            Toast.makeText(this, t("Tidak ada pilihan", "Nothing to choose"), Toast.LENGTH_SHORT).show()
+            return
+        }
+        android.app.AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle(title)
+            .setItems(cards.map { squadName(it) }.toTypedArray()) { _, which -> onPick(cards[which]) }
+            .setNegativeButton(t("Batal", "Cancel"), null)
+            .show()
+    }
+
+    // Player `incoming` takes the squad slot of player `outgoing`.
+    private fun swapSquad(incoming: Long, outgoing: Long) {
+        val st = squadState ?: return
+        val slot = st.remove(outgoing) ?: return
+        st[incoming] = slot
+        squadDirty = true
+        refreshSquad()
+        Toast.makeText(this, t("Skuad diubah. Tekan Export untuk menyimpan.", "Squad changed. Press Export to save."), Toast.LENGTH_SHORT).show()
+    }
+
+    private fun trimSquad() {
+        val st = squadState ?: return
+        val info = squadPlayers.associateBy { it.card }
+        val nm = LinkedHashMap<Long, Int>()
+        st.entries.filter { it.value in 1..SQUAD_MAX }.sortedBy { it.value }.take(SQUAD_MAX).forEach { nm[it.key] = it.value }
+        val rest = st.keys.filter { it !in nm }.sortedByDescending { info[it]?.ovr ?: 0 }
+        for (c in rest) {
+            if (nm.size >= SQUAD_MAX) break
+            val u = (1..SQUAD_MAX).firstOrNull { it !in nm.values } ?: break
+            nm[c] = u
+        }
+        squadState = nm
+        squadDirty = true
+        refreshSquad()
+    }
+
+    // Rewrites squads[0].squad_data.player_list (and each player's uniform_number) from the edited squad state.
+    private fun applySquadState(root: JSONObject) {
+        val st = squadState ?: return
+        if (!squadDirty) return
+        require(st.size <= SQUAD_MAX) {
+            t("Skuad lebih dari $SQUAD_MAX pemain.", "The squad has more than $SQUAD_MAX players.")
+        }
+        val tables = root.getJSONObject("tables")
+        val rows = tables.getJSONObject("gameplayers").getJSONArray("rows")
+        val serials = HashMap<Long, Long>()
+        for (i in 0 until rows.length()) {
+            val r = rows.getJSONArray(i)
+            val card = r.getLong(0)
+            serials[card] = r.getLong(1)
+            val j = JSONObject(r.getString(2))
+            val want = st[card] ?: 0
+            if (j.optInt("uniform_number", 0) != want) {
+                j.put("uniform_number", want)
+                r.put(2, j.toString())
+            }
+        }
+        val row = tables.getJSONObject("squads").getJSONArray("rows").getJSONArray(0)
+        val sq = JSONObject(row.getString(1))
+        val list = JSONArray()
+        st.entries.sortedBy { it.value }.forEach { (card, u) ->
+            val serial = serials[card] ?: return@forEach
+            list.put(
+                JSONObject()
+                    .put("gameplayer_id", JSONObject().put("id", card).put("serial", serial))
+                    .put("uniform_number", u)
+            )
+        }
+        sq.getJSONObject("squad_data").put("player_list", list)
+        row.put(1, sq.toString())
     }
 
     // ---------- Player stats editor ----------
@@ -870,7 +1091,7 @@ class MainActivity : ComponentActivity() {
         val shirtIn = EditText(this).apply {
             inputType = android.text.InputType.TYPE_CLASS_NUMBER
             setSingleLine(true)
-            hint = t("Nomor jersey 1–99 (kosong = otomatis)", "Shirt number 1–99 (empty = auto)")
+            hint = t("Slot skuad 1–$SQUAD_MAX (kosong = otomatis)", "Squad slot 1–$SQUAD_MAX (empty = auto)")
         }
         val paid = CheckBox(this).apply {
             text = t("Bayar €${money(r.value)}M dari budget transfer", "Pay €${money(r.value)}M from the transfer budget")
@@ -889,6 +1110,16 @@ class MainActivity : ComponentActivity() {
             setSingleLine(true)
             hint = t("ID kartu varian, mis. Big Time (opsional)", "Variant card ID, e.g. Big Time (optional)")
         }
+        box.addView(
+            tv(
+                t(
+                    "Skuad: ${squadState?.size ?: 0}/$SQUAD_MAX. Kalau sudah penuh, pemain tetap jadi milik lu tapi masuk di luar skuad (tukar lewat Kelola Skuad).",
+                    "Squad: ${squadState?.size ?: 0}/$SQUAD_MAX. If it is full, the player is still yours but goes outside the squad (swap via Manage Squad)."
+                ),
+                10f, C_MUTED_DIM
+            ),
+            lp(bottom = 6)
+        )
         box.addView(shirtIn)
         box.addView(variantIn)
         box.addView(
@@ -912,8 +1143,8 @@ class MainActivity : ComponentActivity() {
                 when {
                     vText.isNotEmpty() && (variant < 100000L || variant == r.card) ->
                         Toast.makeText(this, t("ID kartu varian tidak valid", "Invalid variant card ID"), Toast.LENGTH_SHORT).show()
-                    shirtIn.text.isNotBlank() && shirt !in 1..99 ->
-                        Toast.makeText(this, t("Nomor jersey harus 1–99", "Shirt number must be 1–99"), Toast.LENGTH_SHORT).show()
+                    shirtIn.text.isNotBlank() && shirt !in 1..SQUAD_MAX ->
+                        Toast.makeText(this, t("Slot harus 1–$SQUAD_MAX", "Slot must be 1–$SQUAD_MAX"), Toast.LENGTH_SHORT).show()
                     shirt > 0 && pending.any { it.shirt == shirt } ->
                         Toast.makeText(this, t("Nomor itu sudah dipakai di antrian", "That number is already used in the queue"), Toast.LENGTH_SHORT).show()
                     pending.any { it.rec.card == r.card } ->
@@ -1066,11 +1297,10 @@ class MainActivity : ComponentActivity() {
             val baseCard = rec.optLong("card", 0L)
             val card = if (a.variant > 0L) a.variant else baseCard
             if (baseCard == 0L || card == 0L || owned.contains(card) || owned.contains(baseCard)) continue
-            val shirt = if (a.shirt in 1..99 && a.shirt !in used) {
-                a.shirt
-            } else {
-                ((24..99).firstOrNull { it !in used }) ?: continue
-            }
+            // The game accepts at most SQUAD_MAX players in the squad list; extra players are owned but kept outside it.
+            val shirt = if (plist.length() >= SQUAD_MAX) 0
+            else if (a.shirt in 1..SQUAD_MAX && a.shirt !in used) a.shirt
+            else (1..SQUAD_MAX).firstOrNull { it !in used } ?: 0
             val serial = ++maxSerial
 
             // Template: same position, then same group, then highest overall.
@@ -1103,11 +1333,13 @@ class MainActivity : ComponentActivity() {
             nj.put("_iml_perm", JSONObject())
 
             rows.put(JSONArray().put(card).put(serial).put(nj.toString()).put("match_stats").put(nowIso))
-            plist.put(
-                JSONObject()
-                    .put("gameplayer_id", JSONObject().put("id", card).put("serial", serial))
-                    .put("uniform_number", shirt)
-            )
+            if (shirt > 0) {
+                plist.put(
+                    JSONObject()
+                        .put("gameplayer_id", JSONObject().put("id", card).put("serial", serial))
+                        .put("uniform_number", shirt)
+                )
+            }
 
             // Move the world record to the user's club.
             val fromClub = rec.optInt("club", 0)
@@ -1137,7 +1369,7 @@ class MainActivity : ComponentActivity() {
                 )
             }
             owned.add(card)
-            used.add(shirt)
+            if (shirt > 0) used.add(shirt)
             added++
         }
 
@@ -1531,7 +1763,11 @@ class MainActivity : ComponentActivity() {
             if (sb.isNotEmpty()) return sb.toString()
         }
         return listOf(
-            "v1.8  •  ${t("terbaru", "latest")}" to t(
+            "v1.9  •  ${t("terbaru", "latest")}" to t(
+                "• Kelola Skuad: game hanya menerima $SQUAD_MAX pemain di skuad. Tukar pemain skuad dengan pemain di luar skuad, keluarkan, atau Rapikan ke $SQUAD_MAX\n• Tambah Pemain otomatis menaruh pemain di luar skuad kalau skuad sudah penuh\n• Export diblokir kalau skuad lebih dari $SQUAD_MAX (penyebab error masuk match)",
+                "• Manage Squad: the game accepts only $SQUAD_MAX players in the squad. Swap squad players with ones outside, remove, or Trim to $SQUAD_MAX\n• Add Player puts players outside the squad automatically when it is full\n• Export is blocked if the squad has more than $SQUAD_MAX (the cause of the match-start error)"
+            ),
+            "v1.8" to t(
                 "• Statistik pemain: edit atribut pemain skuad satu per satu atau set semua sekaligus (nilai di atas 99 juga bisa)",
                 "• Player stats: edit the attributes of your squad players one by one or set them all at once (values above 99 allowed)"
             ),
@@ -1603,6 +1839,7 @@ class MainActivity : ComponentActivity() {
         resultsBox = null
         queueBox = null
         statsBox = null
+        squadBox = null
         anims.forEach { it.cancel() }
         anims.clear()
 
@@ -1758,6 +1995,7 @@ class MainActivity : ComponentActivity() {
         }
 
         if (showStatsCard()) buildStatsCard()
+        if (showSquadCard()) buildSquadCard()
         if (showAddCard()) buildAddCard()
 
         // Actions
@@ -2104,7 +2342,9 @@ class MainActivity : ComponentActivity() {
             pending.clear()
             statEdits.clear()
             loadSquadPlayers(parsed)
+            loadSquadState(parsed)
             refreshStats()
+            refreshSquad()
             refreshQueue()
             refreshState()
             startIndexing()
@@ -2124,7 +2364,10 @@ class MainActivity : ComponentActivity() {
             coach = null
             statEdits.clear()
             squadPlayers = emptyList()
+            squadState = null
+            squadDirty = false
             refreshStats()
+            refreshSquad()
             editorEnabled = false
             pending.clear()
             indexGen++
@@ -2272,6 +2515,21 @@ class MainActivity : ComponentActivity() {
                 setLedgerTotal(arr, "sponsor", read("rev_sponsor"))
                 setLedgerTotal(arr, "europe", read("rev_europe"))
             }
+            squadState?.let { st ->
+                require(st.size <= SQUAD_MAX || squadDirty) {
+                    t(
+                        "Skuad berisi ${st.size} pemain, game hanya menerima $SQUAD_MAX. Pakai Kelola Skuad > Rapikan dulu.",
+                        "The squad has ${st.size} players but the game accepts only $SQUAD_MAX. Use Manage Squad > Trim first."
+                    )
+                }
+                require(st.size <= SQUAD_MAX) {
+                    t(
+                        "Skuad berisi ${st.size} pemain, game hanya menerima $SQUAD_MAX. Pakai Kelola Skuad > Rapikan dulu.",
+                        "The squad has ${st.size} players but the game accepts only $SQUAD_MAX. Use Manage Squad > Trim first."
+                    )
+                }
+            }
+            applySquadState(parsed)
             if (adds.isNotEmpty()) applyAdds(parsed, adds, arr)
             val statsDone = applyStatEdits(parsed)
 
@@ -2297,10 +2555,12 @@ class MainActivity : ComponentActivity() {
                 startIndexing()
                 refreshQueue()
             }
-            if (statsDone > 0 || adds.isNotEmpty()) {
+            if (statsDone > 0 || adds.isNotEmpty() || squadDirty) {
                 statEdits.clear()
                 loadSquadPlayers(parsed)
+                loadSquadState(parsed)
                 refreshStats()
+                refreshSquad()
             }
             refreshState()
             Toast.makeText(
